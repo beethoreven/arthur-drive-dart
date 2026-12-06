@@ -144,6 +144,12 @@ class UserClient {
   Future<FolderStats> stats(String space, String path) async =>
       FolderStats.fromJson(await transport.json('GET', spacePath(space, 'stats', path)) as Map);
 
+  /// 從 path（空＝空間的最上層）往所有子資料夾找名稱含有 query 的項目（不分大小寫）。
+  Future<SearchResults> search(String space, String path, String query) async {
+    final q = Uri.encodeQueryComponent(rules.normalizeName(query.trim()));
+    return SearchResults.fromJson(await transport.json('GET', '${spacePath(space, 'search', path)}?q=$q') as Map);
+  }
+
   // ------------------------------------------------------------ 下載與預覽
 
   /// 下載到 destination。中途斷線時從斷點接著下載（最多 [rules.downloadResumes] 次），之後丟出最後的錯誤。

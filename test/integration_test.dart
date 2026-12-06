@@ -92,6 +92,16 @@ void main() {
     final preview = await c.previewBytes('drive', '公開/說明.txt');
     expect(utf8.decode(preview), contains('hello'));
 
+    // 往下層搜尋：從最上層找得到子資料夾裡的檔案，path 是完整位置。
+    final found = await c.search('drive', '', '說明');
+    final hit = found.entries.firstWhere((e) => e.path == '公開/說明.txt');
+    expect([hit.name, hit.isDir, found.truncated], ['說明.txt', false, false]);
+    expect((await c.search('drive', '公開', '說明')).entries.map((e) => e.path), contains('公開/說明.txt'));
+    expect((await c.search('drive', '相片', '說明')).entries, isEmpty);
+    await expectLater(c.search('drive', '', '  '), throwsA(isA<ArthurDriveException>().having((e) => e.status, 'status', 400)));
+    await expectLater(
+        c.search('drive', '公開/說明.txt', '說明'), throwsA(isA<ArthurDriveException>().having((e) => e.status, 'status', 409)));
+
     await c.mkdir('drive', '新資料夾');
     final renamed = await c.rename('drive', '新資料夾', '改過的名字');
     expect(renamed, '改過的名字');

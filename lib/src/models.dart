@@ -298,6 +298,19 @@ class ShareLocation {
   final bool active;
 }
 
+/// 往下層搜尋的結果：淺的先列、同層照名稱；超過上限（200 筆或 10 秒）時 truncated。
+class SearchResults {
+  const SearchResults(this.entries, this.truncated);
+  factory SearchResults.fromJson(Map json) => SearchResults([
+        for (final item in (json['results'] as List? ?? const []).whereType<Map>())
+          Entry.fromJson(item, folder: parentPath(_str(item['path']))),
+      ], json['truncated'] == true);
+
+  /// 每一項的 path 跟清單一樣是相對於空間的完整位置。
+  final List<Entry> entries;
+  final bool truncated;
+}
+
 /// 資料夾（或檔案）的總大小與裡面有幾個東西（所有層，不含自己；規則跟清單一樣）。
 class FolderStats {
   const FolderStats(this.path, this.size, this.folders, this.files);
