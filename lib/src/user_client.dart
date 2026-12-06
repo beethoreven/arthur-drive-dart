@@ -1,0 +1,326 @@
+/// 登入的人（或經由連結的人）用的用戶端：走公開入口的 /web/v1，跟網頁用同一套 API。
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+
+import 'errors.dart';
+import 'models.dart';
+import 'rules.dart' as rules;
+import 'transport.dart';
+
+/// 登入後拿到的阿舍雲登入憑證。
+class Session {
+  const Session({required this.token, required this.email, this.name, required this.role});
+
+  factory Session.fromJson(Map json) => Session(
+        token: json['token'] as String,
+        email: json['email'] as String,
+        name: json['name'] as String?,
+        role: (json['role'] as String?) ?? 'user',
+      );
+
+  final String token;
+  final String email;
+  final String? name;
+  final String role;
+
+  Map<String, Object?> toJson() => {'token': token, 'email': email, 'name': name, 'role': role};
+}
+
+/// 服務的基本資訊（不用登入）。
+class ServiceInfo {
+  const ServiceInfo({required this.version, required this.googleClientId, required this.loginReady});
+
+  factory ServiceInfo.fromJson(Map json) => ServiceInfo(
+        version: (json['version'] as String?) ?? '',
+        googleClientId: json['google_client_id'] as String?,
+        loginReady: json['login_ready'] == true,
+      );
+
+  final String version;
+  final String? googleClientId;
+  final bool loginReady;
+}
+
+typedef Progress = void Function(int done, int total);
+
+class UserClient {
+  UserClient({required Uri baseUrl, required String userAgent, HttpClient? httpClient})
+      : transport = Transport(baseUrl: baseUrl, userAgent: userAgent, client: httpClient);
+
+  final Transport transport;
+
+  String? get token => transport.token;
+  set token(String? value) => transport.token = value;
+
+  /// 經由連結時的隨機碼（null＝不是經由連結）。
+  String? get link => transport.link;
+  set link(String? value) => transport.link = value;
+
+  /// 帶登入憑證的請求被回 401 時呼叫（例如叫出登入畫面）。成功時要已經換好 [token]。
+  set reauthenticate(Future<void> Function()? handler) => transport.reauthenticate = handler;
+
+  // ------------------------------------------------------------ 登入
+
+  Future<ServiceInfo> ping() async =>
+      ServiceInfo.fromJson(await transport.json('GET', '/web/v1/ping', retryOn401: false, timeout: const Duration(seconds: 6)) as Map);
+
+  /// 用 Google 的 ID token 換阿舍雲的登入憑證。經由不公開的連結時會帶著連結（[link]）。
+  Future<Session> login(String googleIdToken) async {
+    final reply = await transport.json(
+      'POST',
+      '/web/v1/auth/login',
+      body: {'credential': googleIdToken, if (link != null) 'link': link},
+      auth: false,
+      retryOn401: false,
+    );
+    final session = Session.fromJson(reply as Map);
+    token = session.token;
+    return session;
+  }
+
+  Future<void> logout() async {
+    try {
+      await transport.json('POST', '/web/v1/auth/logout', retryOn401: false, timeout: const Duration(seconds: 6));
+    } on Exception {
+      // 登出時連不上沒關係：本機一樣忘掉憑證。
+    }
+    token = null;
+  }
+
+  Future<Me> me() async => Me.fromJson(await transport.json('GET', '/web/v1/me', retryOn401: false) as Map);
+
+  Future<LinkInfo> linkInfo() async => LinkInfo.fromJson(await transport.json('GET', '/web/v1/link', retryOn401: false) as Map);
+
+  /// 擁有者打開分享的網址（#space=s12）時，問那筆分享在雲端硬碟裡的位置。
+  Future<ShareLocation> shareLocation(int shareId) async =>
+      ShareLocation.fromJson(await transport.json('GET', '/web/v1/shares/$shareId/location') as Map);
+
+  // ------------------------------------------------------------ 瀏覽與整理
+
+  String spacePath(String space, String kind, [String path = '']) {
+    final tail = rules.encodePath(path);
+    return '/web/v1/spaces/${Uri.encodeComponent(space)}/$kind${tail.isEmpty ? '' : '/$tail'}';
+  }
+
+  Future<Listing> list(String space, String path) async {
+    final listing = Listing.fromJson(await transport.json('GET', spacePath(space, 'entries', path)) as Map);
+    listing.entries.sort(compareEntries);
+    return listing;
+  }
+
+  Future<bool> mkdir(String space, String path) async {
+    final reply = await transport.json('POST', '/web/v1/spaces/${Uri.encodeComponent(space)}/folders',
+        body: {'path': rules.normalizePath(path)});
+    return (reply as Map)['created'] == true;
+  }
+
+  Future<String> rename(String space, String path, String newName) async {
+    final name = rules.normalizeName(newName);
+    final problem = rules.checkName(name);
+    if (problem != null) throw ArgumentError(problem);
+    final reply = await transport.json('POST', '/web/v1/spaces/${Uri.encodeComponent(space)}/rename',
+        body: {'path': path, 'name': name});
+    return (reply as Map)['path'] as String;
+  }
+
+  Future<String> move(String space, String path, String toFolder) async {
+    final reply = await transport.json('POST', '/web/v1/spaces/${Uri.encodeComponent(space)}/move',
+        body: {'path': path, 'to': toFolder});
+    return (reply as Map)['path'] as String;
+  }
+
+  /// 刪除（進阿舍雲的垃圾桶，擁有者可以救回）。
+  Future<void> delete(String space, String path) async {
+    await transport.json('DELETE', spacePath(space, 'entries', path));
+  }
+
+  // ------------------------------------------------------------ 下載與預覽
+
+  /// 下載到 destination。中途斷線時從斷點接著下載（最多 [rules.downloadResumes] 次），之後丟出最後的錯誤。
+  ///
+  /// 內容先寫進 `<destination>.part`，下載完才改名；`.part` 已經有內容時從那裡接著下載
+  /// （檔案在服務那邊改過了就從頭來）。
+  Future<File> download(String space, String path, File destination, {Progress? onProgress, CancelToken? cancel}) async {
+    final part = File('${destination.path}.part');
+    var resumes = 0;
+    String? validator;
+    while (true) {
+      cancel?.throwIfCancelled();
+      final have = await part.exists() ? await part.length() : 0;
+      try {
+        final ticket = await transport.json('POST', '/web/v1/spaces/${Uri.encodeComponent(space)}/tickets',
+            body: {'path': path}, cancel: cancel);
+        final ticketUrl = (ticket as Map)['url'] as String;
+        final headers = <String, String>{
+          if (have > 0) 'Range': 'bytes=$have-',
+          if (have > 0 && validator != null) 'If-Range': validator,
+        };
+        final response = await transport.open('GET', ticketUrl, headers: headers, cancel: cancel, auth: false);
+        if (response.statusCode == 416) {
+          // 已經收齊了（或檔案變小了）：從頭來。
+          await response.drain<void>();
+          await part.writeAsBytes(const [], flush: true);
+          validator = null;
+          continue;
+        }
+        if (response.statusCode != 200 && response.statusCode != 206) throw await transport.errorOf(response);
+        validator = response.headers.value('etag') ?? response.headers.value('last-modified');
+        final resumed = response.statusCode == 206;
+        final total = resumed ? _totalFromRange(response.headers.value('content-range')) ?? -1 : response.contentLength;
+        var done = resumed ? have : 0;
+        final sink = part.openWrite(mode: resumed ? FileMode.append : FileMode.write);
+        try {
+          await transport.readWithStall(response, (chunk) {
+            sink.add(chunk);
+            done += chunk.length;
+            onProgress?.call(done, total);
+          }, cancel: cancel);
+        } finally {
+          await sink.flush();
+          await sink.close();
+        }
+        if (total >= 0 && done != total) throw OfflineException(OfflineReason.network, '下載不完整');
+        if (await destination.exists()) await destination.delete();
+        return await part.rename(destination.path);
+      } on OfflineException {
+        if (++resumes > rules.downloadResumes) rethrow;
+        await Future<void>.delayed(Duration(seconds: resumes));
+      }
+    }
+  }
+
+  /// 預覽用：把檔案內容整個讀回來（只給服務說能預覽的種類，服務會擋太大的）。
+  Future<List<int>> previewBytes(String space, String path, {Progress? onProgress, CancelToken? cancel}) async {
+    final response = await transport.open('GET', spacePath(space, 'content', path), cancel: cancel);
+    if (response.statusCode == 401 && token != null && transport.reauthenticate != null) {
+      await response.drain<void>();
+      await transport.reauthenticate!();
+      return previewBytes(space, path, onProgress: onProgress, cancel: cancel);
+    }
+    if (response.statusCode != 200) throw await transport.errorOf(response);
+    final builder = BytesBuilder(copy: false);
+    await transport.readWithStall(response, (chunk) {
+      builder.add(chunk);
+      onProgress?.call(builder.length, response.contentLength);
+    }, cancel: cancel);
+    return builder.takeBytes();
+  }
+
+  // ------------------------------------------------------------ 上傳
+
+  /// 上傳前先問：權限、大小、空間、位置都在送出內容之前回答；同名的檔案回 true（讓畫面先問要不要覆蓋）。
+  Future<bool> uploadCheck(String space, String path, int size) async {
+    final reply = await transport.json('POST', '/web/v1/spaces/${Uri.encodeComponent(space)}/uploads',
+        body: {'path': rules.normalizePath(path), 'size': size});
+    return (reply as Map)['exists'] == true;
+  }
+
+  /// 開一個可以續傳的上傳。
+  Future<RemoteUpload> startUpload(String space, String path, int size, String sha256, {bool overwrite = false}) async {
+    final reply = await transport.json('POST', '/web/v1/spaces/${Uri.encodeComponent(space)}/resumable',
+        body: {'path': rules.normalizePath(path), 'size': size, 'sha256': sha256, 'overwrite': overwrite});
+    return RemoteUpload.fromJson(reply as Map);
+  }
+
+  /// 服務收到哪裡（找不到這個上傳時丟 not_found）。
+  Future<RemoteUpload> uploadStatus(String id) async =>
+      RemoteUpload.fromJson(await transport.json('GET', '/web/v1/resumable/$id') as Map);
+
+  Future<List<RemoteUpload>> pendingUploads() async {
+    final reply = await transport.json('GET', '/web/v1/resumable') as Map;
+    return [for (final item in reply['uploads'] as List) RemoteUpload.fromJson(item as Map)];
+  }
+
+  Future<void> cancelUpload(String id) async {
+    try {
+      await transport.json('DELETE', '/web/v1/resumable/$id');
+    } on ArthurDriveException catch (e) {
+      if (e.code != 'not_found') rethrow;
+    }
+  }
+
+  /// 從 offset 接著送檔案，一段一段（[rules.uploadChunk]）。全部送完回傳存好的結果。
+  ///
+  /// 位置對不上（offset_mismatch）時照服務說的位置重新開始；斷線時丟 [OfflineException]，
+  /// 呼叫的人之後用 [uploadStatus] 問位置再呼叫一次。
+  Future<UploadResult> sendUpload(RemoteUpload upload, File file, {Progress? onProgress, CancelToken? cancel}) async {
+    var offset = upload.offset;
+    while (true) {
+      cancel?.throwIfCancelled();
+      final end = offset + rules.uploadChunk < upload.size ? offset + rules.uploadChunk : upload.size;
+      final length = end - offset;
+      final response = await transport.open(
+        'PATCH',
+        '/web/v1/resumable/${upload.id}',
+        headers: {'Upload-Offset': '$offset', 'Content-Type': 'application/offset+octet-stream'},
+        body: file.openRead(offset, end),
+        contentLength: length,
+        cancel: cancel,
+        onSent: (sent) => onProgress?.call(offset + sent, upload.size),
+      );
+      final text = await response.transform(utf8.decoder).join().timeout(rules.stallTimeout);
+      if (response.statusCode == 401 && transport.reauthenticate != null) {
+        await transport.reauthenticate!();
+        continue;
+      }
+      if (response.statusCode != 200) {
+        final error = transport.errorFrom(response, text);
+        if (error is ArthurDriveException && error.code == 'offset_mismatch' && error.extra['offset'] is int) {
+          offset = error.extra['offset'] as int;
+          continue;
+        }
+        throw error;
+      }
+      final reply = jsonDecode(text) as Map;
+      offset = (reply['offset'] as num).toInt();
+      onProgress?.call(offset, upload.size);
+      if (reply['done'] == true) return UploadResult.fromJson(reply['result'] as Map);
+    }
+  }
+
+  /// 一次做完：算檢查碼、開上傳、送完。傳到一半斷線時丟 [OfflineException]（要續傳請用 [TransferQueue]）。
+  Future<UploadResult> uploadFile(String space, String path, File file,
+      {bool overwrite = false, Progress? onProgress, CancelToken? cancel}) async {
+    final size = await file.length();
+    final digest = await sha256OfFile(file, cancel: cancel);
+    final upload = await startUpload(space, path, size, digest, overwrite: overwrite);
+    return sendUpload(upload, file, onProgress: onProgress, cancel: cancel);
+  }
+
+  void close() => transport.close();
+}
+
+/// 檔案的 SHA-256（十六進位）。服務收齊後用它核對，內容一樣的重傳也不重算用量。
+Future<String> sha256OfFile(File file, {CancelToken? cancel, Progress? onProgress}) async {
+  final total = await file.length();
+  var done = 0;
+  final output = _DigestSink();
+  final input = sha256.startChunkedConversion(output);
+  await for (final chunk in file.openRead()) {
+    cancel?.throwIfCancelled();
+    input.add(chunk);
+    done += chunk.length;
+    onProgress?.call(done, total);
+  }
+  input.close();
+  return output.value.toString();
+}
+
+class _DigestSink implements Sink<Digest> {
+  late Digest value;
+  @override
+  void add(Digest data) => value = data;
+  @override
+  void close() {}
+}
+
+int? _totalFromRange(String? header) {
+  final match = RegExp(r'/(\d+)$').firstMatch(header ?? '');
+  return match == null ? null : int.parse(match.group(1)!);
+}

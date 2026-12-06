@@ -1,0 +1,17 @@
+name: arthur_drive
+description: Dart client for Arthur Drive (阿舍雲) — signed-in users over /web/v1, with retries, offline handling and resumable uploads.
+version: 0.1.0
+publish_to: none
+repository: https://github.com/beethoreven/arthur-drive-dart
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  crypto: ^3.0.6
+  unorm_dart: ^0.3.0
+  path: ^1.9.0
+
+dev_dependencies:
+  lints: ^5.0.0
+  test: ^1.25.8
