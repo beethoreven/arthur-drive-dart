@@ -207,6 +207,7 @@ class TransferQueue {
     required String localPath,
     String? link,
     bool overwrite = false,
+    String? skipped,
   }) =>
       _add(TransferJob(
         id: _newId(),
@@ -217,6 +218,9 @@ class TransferQueue {
         localPath: localPath,
         link: link,
         overwrite: overwrite,
+        // 使用者決定不傳的（例如同名的檔案選了略過）：直接記成取消並寫原因，傳輸頁照樣列出來。
+        state: skipped == null ? JobState.queued : JobState.cancelled,
+        message: skipped,
       ));
 
   TransferJob addDownload({

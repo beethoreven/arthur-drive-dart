@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:arthur_drive/arthur_drive.dart';
 import 'package:test/test.dart';
 
@@ -91,6 +93,29 @@ void main() {
         'awake_until': '2026-12-06T16:00:00Z',
       });
       expect(schedule.windows.single.end, DateTime.utc(2026, 12, 6, 16));
+    });
+  });
+
+  group('佇列', () {
+    test('略過的上傳直接記成取消並寫原因，不會送出', () async {
+      final dir = await Directory.systemTemp.createTemp('arthur-drive-queue');
+      addTearDown(() => dir.delete(recursive: true));
+      var asked = 0;
+      final queue = TransferQueue(
+        store: File('${dir.path}/queue.json'),
+        clientFor: (link) {
+          asked++;
+          throw StateError('不該送出');
+        },
+      );
+      await queue.start();
+      final job = queue.addUpload(
+          space: 'drive', spaceName: '雲端硬碟', remotePath: 'a.txt', localPath: '${dir.path}/a.txt', skipped: '已略過（有同名的檔案）');
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(job.state, JobState.cancelled);
+      expect(job.message, '已略過（有同名的檔案）');
+      expect(asked, 0);
+      await queue.stop();
     });
   });
 }

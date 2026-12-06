@@ -19,10 +19,14 @@ enum Role {
         _ => Role.viewer,
       };
 
+  /// 上傳、刪除（進垃圾桶）。
   bool get canWrite => this != Role.viewer;
 
-  /// 新增資料夾、改名、搬移：只有擁有者。
-  bool get canManage => this == Role.owner;
+  /// 新增資料夾、改名、搬移：可以編輯的人都可以（在被分享的範圍裡；分享的起點本身不行，由服務擋）。
+  bool get canManage => this != Role.viewer;
+
+  /// 管理分享與連結、救回垃圾桶、空間上限：只有擁有者（在阿舍雲管理做）。
+  bool get isOwner => this == Role.owner;
 
   String get label => switch (this) {
         Role.viewer => '檢視',
