@@ -240,7 +240,8 @@ class TransferQueue {
   Future<void> cancel(String id) async {
     final job = _find(id);
     if (job == null || job.state.finished) return;
-    if (_runningId == id) _running?.cancel();
+    final wasRunning = _runningId == id;
+    if (wasRunning) _running?.cancel();
     job.state = JobState.cancelled;
     job.message = '已取消';
     _changed();
@@ -252,9 +253,16 @@ class TransferQueue {
         // 連不上就算了：服務 7 天後自己清掉。
       }
     }
-    if (job.kind == JobKind.download) {
+    // 正在下載的那一件，`.part` 還開著（Windows 上刪不掉）：等它真的停下來，由 _run 刪。
+    if (job.kind == JobKind.download && !wasRunning) await _deletePart(job);
+  }
+
+  Future<void> _deletePart(TransferJob job) async {
+    try {
       final part = File('${job.localPath}.part');
       if (await part.exists()) await part.delete();
+    } on FileSystemException {
+      // 刪不掉就留著：下次下載到同一個位置會接著用或蓋掉。
     }
   }
 
@@ -390,6 +398,7 @@ class TransferQueue {
     } on CancelledException {
       if (job.state != JobState.cancelled && !_stopped) job.state = JobState.cancelled;
       if (_stopped && job.state == JobState.running) job.state = JobState.queued;
+      if (job.state == JobState.cancelled && job.kind == JobKind.download) await _deletePart(job);
     } on OfflineException catch (e) {
       // 連不上：這一件與其他排隊的都等到下一次再試。
       final next = rules.nextProbe(_clock(), schedule?.call()?.windows);
