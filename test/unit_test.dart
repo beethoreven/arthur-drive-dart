@@ -101,6 +101,8 @@ void main() {
     expect([stats.path, stats.size, stats.folders, stats.files], ['2026', 3435973837, 12, 345]);
     final empty = FolderStats.fromJson({'path': ''});
     expect([empty.size, empty.folders, empty.files], [0, 0, 0]);
+    expect([stats.truncated, empty.truncated], [false, false], reason: '舊版的服務沒有 truncated：當成算完了');
+    expect(FolderStats.fromJson({'path': '', 'truncated': true}).truncated, isTrue);
   });
 
   group('佇列', () {

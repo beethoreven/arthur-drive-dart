@@ -313,13 +313,21 @@ class SearchResults {
 
 /// 資料夾（或檔案）的總大小與裡面有幾個東西（所有層，不含自己；規則跟清單一樣）。
 class FolderStats {
-  const FolderStats(this.path, this.size, this.folders, this.files);
-  factory FolderStats.fromJson(Map json) =>
-      FolderStats(_str(json['path']), _int(json['size']) ?? 0, _int(json['folders']) ?? 0, _int(json['files']) ?? 0);
+  const FolderStats(this.path, this.size, this.folders, this.files, {this.truncated = false});
+  factory FolderStats.fromJson(Map json) => FolderStats(
+        _str(json['path']),
+        _int(json['size']) ?? 0,
+        _int(json['folders']) ?? 0,
+        _int(json['files']) ?? 0,
+        truncated: json['truncated'] == true, // 舊版的服務沒有這一欄：當成算完了
+      );
   final String path;
   final int size;
   final int folders;
   final int files;
+
+  /// 服務算到時間上限就停：數字是「至少」。
+  final bool truncated;
 }
 
 /// 自然排序：資料夾在前，名稱裡的數字照數值排（跟網頁、阿舍雲管理同一套）。
