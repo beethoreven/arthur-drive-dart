@@ -281,12 +281,17 @@ class TransferQueue {
 
   /// 不等下一次再試的時間，現在就試（例如使用者按了「現在重試」、或 App 回到前景）。
   void retryNow() {
+    var changed = false;
     for (final job in _jobs) {
-      if (job.state == JobState.queued || job.state == JobState.offline) {
-        job.nextTry = null;
-        if (job.state == JobState.offline) job.state = JobState.queued;
+      if ((job.state == JobState.queued && job.nextTry != null) || job.state == JobState.offline) {
+        job
+          ..nextTry = null
+          ..state = JobState.queued;
+        changed = true;
       }
     }
+    // 沒有在等的就什麼都不做：桌面版每次視窗拿到焦點都會呼叫，不要每次都寫一次佇列檔。
+    if (!changed) return;
     _changed();
     _wakeUp();
   }
