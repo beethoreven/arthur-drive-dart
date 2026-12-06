@@ -67,7 +67,14 @@ class Transport {
   String? link;
 
   /// 帶憑證的請求被回 401 時呼叫：成功就已經換好 [token]；使用者不登入就丟錯。
+  /// 重新登入的是另一個帳號時也一定要丟錯：原本的請求是替原本的帳號送的，不能用新帳號再送一次。
   Future<void> Function()? reauthenticate;
+
+  /// 重新登入（[reauthenticate]）；回來時沒有換好憑證就當成登入失效，不重送。
+  Future<void> reauthenticateOrThrow() async {
+    await reauthenticate!();
+    if (token == null) throw ArthurDriveException(401, 'unauthorized', '登入已失效');
+  }
 
   Uri url(String path) => Uri.parse('$baseUrl$path');
 
@@ -100,7 +107,7 @@ class Transport {
     );
     if (response.statusCode == 401 && sentToken && retryOn401 && reauthenticate != null) {
       await _drain(response);
-      await reauthenticate!();
+      await reauthenticateOrThrow();
       return json(method, path, body: body, auth: auth, retryOn401: false, timeout: timeout, cancel: cancel);
     }
     final text = await _readText(response, timeout);

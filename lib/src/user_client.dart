@@ -225,7 +225,7 @@ class UserClient {
     final response = await transport.open('GET', spacePath(space, 'content', path), cancel: cancel);
     if (response.statusCode == 401 && token != null && transport.reauthenticate != null) {
       await response.drain<void>();
-      await transport.reauthenticate!();
+      await transport.reauthenticateOrThrow();
       return previewBytes(space, path, onProgress: onProgress, cancel: cancel);
     }
     if (response.statusCode != 200) throw await transport.errorOf(response);
@@ -262,6 +262,8 @@ class UserClient {
     return [for (final item in reply['uploads'] as List) RemoteUpload.fromJson(item as Map)];
   }
 
+  /// 請服務丟掉一個續傳（已經不在了也算成功）。服務忙（例如還在收那個上傳）或連不上就丟出錯誤：
+  /// 呼叫的人要記下來之後再請（[TransferQueue] 會這樣做），不要當成丟掉了。
   Future<void> cancelUpload(String id) async {
     try {
       await transport.json('DELETE', '/web/v1/resumable/$id');
@@ -290,8 +292,8 @@ class UserClient {
         onSent: (sent) => onProgress?.call(offset + sent, upload.size),
       );
       final text = await response.transform(utf8.decoder).join().timeout(rules.stallTimeout);
-      if (response.statusCode == 401 && transport.reauthenticate != null) {
-        await transport.reauthenticate!();
+      if (response.statusCode == 401 && token != null && transport.reauthenticate != null) {
+        await transport.reauthenticateOrThrow();
         continue;
       }
       if (response.statusCode != 200) {

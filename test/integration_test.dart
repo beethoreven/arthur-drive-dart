@@ -181,7 +181,7 @@ void main() {
     token = (await login.login('good:owner@example.com')).token;
     login.close();
     final store = File('${scratch.path}/queue.json');
-    final queue = TransferQueue(store: store, clientFor: (link) => client()..token = token);
+    final queue = TransferQueue(store: store, clientFor: (link, account) => client()..token = token);
     await queue.start();
     final file = File('${scratch.path}/佇列.txt');
     await file.writeAsString('queued upload');
@@ -195,7 +195,7 @@ void main() {
 
     final offline = TransferQueue(
       store: File('${scratch.path}/queue2.json'),
-      clientFor: (link) => UserClient(baseUrl: Uri.parse('http://127.0.0.1:9'), userAgent: ua)..token = token,
+      clientFor: (link, account) => UserClient(baseUrl: Uri.parse('http://127.0.0.1:9'), userAgent: ua)..token = token,
     );
     await offline.start();
     offline.addUpload(space: 'drive', spaceName: '我的雲端硬碟', remotePath: '離線.txt', localPath: file.path);
@@ -203,7 +203,7 @@ void main() {
     expect(waiting.single.nextTry, isNotNull);
     await offline.stop();
     await queue.stop();
-    final reloaded = jsonDecode(await File('${scratch.path}/queue2.json').readAsString()) as List;
+    final reloaded = (jsonDecode(await File('${scratch.path}/queue2.json').readAsString()) as Map)['jobs'] as List;
     expect(reloaded.single['remote_path'], '離線.txt', reason: '佇列存起來，App 重開後接著做');
   });
 }

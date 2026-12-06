@@ -120,7 +120,7 @@ void main() {
       var asked = 0;
       final queue = TransferQueue(
         store: File('${dir.path}/queue.json'),
-        clientFor: (link) {
+        clientFor: (link, account) {
           asked++;
           throw StateError('不該送出');
         },
@@ -140,14 +140,14 @@ void main() {
       addTearDown(() => dir.delete(recursive: true));
       final store = File('${dir.path}/queue.json');
       // 連不上的位址：照常排隊的那件只會變成等待連線。
-      UserClient offline(String? link) => UserClient(baseUrl: Uri.parse('http://127.0.0.1:9'), userAgent: 'test');
+      UserClient offline(String? link, String? account) => UserClient(baseUrl: Uri.parse('http://127.0.0.1:9'), userAgent: 'test');
       final first = TransferQueue(store: store, clientFor: offline, schedule: () => null);
       // 不 start：只用來把兩件工作寫進佇列檔。
       final lost = first.addUpload(space: 'drive', spaceName: '雲端硬碟', remotePath: 'a.txt', localPath: '/x/a.txt', localAccess: 'bad');
       final kept = first.addUpload(space: 'drive', spaceName: '雲端硬碟', remotePath: 'b.txt', localPath: '/x/b.txt', localAccess: 'good');
       final plain = first.addUpload(space: 'drive', spaceName: '雲端硬碟', remotePath: 'c.txt', localPath: '/x/c.txt');
       await first.stop();
-      expect(jsonDecode(await store.readAsString()), contains(containsPair('local_access', 'bad')));
+      expect((jsonDecode(await store.readAsString()) as Map)['jobs'], contains(containsPair('local_access', 'bad')));
 
       final asked = <String>[];
       final again = TransferQueue(

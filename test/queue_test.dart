@@ -1,0 +1,322 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:arthur_drive/arthur_drive.dart';
+import 'package:test/test.dart';
+
+/// 不連網路的用戶端：每一步交給測試決定什麼時候回來。
+class FakeClient extends UserClient {
+  FakeClient(this.log, {this.account}) : super(baseUrl: Uri.parse('http://127.0.0.1:9'), userAgent: 'test');
+
+  final List<String> log;
+  final String? account;
+  Completer<void>? startGate;
+  Completer<void>? sendGate;
+  Object? Function()? cancelError;
+  int nextId = 1;
+
+  @override
+  Future<RemoteUpload> startUpload(String space, String path, int size, String sha256, {bool overwrite = false}) async {
+    log.add('start:$account');
+    if (startGate != null) await startGate!.future;
+    return RemoteUpload(id: 'u${nextId++}', path: path, size: size, offset: 0, sha256: sha256);
+  }
+
+  @override
+  Future<UploadResult> sendUpload(RemoteUpload upload, File file, {Progress? onProgress, CancelToken? cancel}) async {
+    log.add('send:${upload.id}');
+    final gate = sendGate;
+    if (gate != null) {
+      // 像真的傳輸：按了取消就中斷，除非這一段已經送完（gate 先完成）。
+      while (!gate.isCompleted) {
+        if (cancel?.isCancelled ?? false) throw const CancelledException();
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    }
+    return UploadResult(path: upload.path, size: upload.size, state: 'created');
+  }
+
+  @override
+  Future<void> cancelUpload(String id) async {
+    log.add('cancel:$id');
+    final error = cancelError?.call();
+    if (error != null) throw error;
+  }
+}
+
+class MemorySecrets implements SecretStore {
+  final values = <String, String>{};
+  @override
+  Future<String?> read(String key) async => values[key];
+  @override
+  Future<void> write(String key, String value) async => values[key] = value;
+  @override
+  Future<void> delete(String key) async => values.remove(key);
+}
+
+Future<void> until(bool Function() condition, {Duration timeout = const Duration(seconds: 5)}) async {
+  final end = DateTime.now().add(timeout);
+  while (!condition()) {
+    if (DateTime.now().isAfter(end)) fail('等太久');
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
+void main() {
+  late Directory dir;
+  late File store;
+  late File source;
+
+  setUp(() async {
+    dir = await Directory.systemTemp.createTemp('arthur-drive-queue');
+    store = File('${dir.path}/queue.json');
+    source = File('${dir.path}/a.txt');
+    await source.writeAsString('hello');
+  });
+  tearDown(() async {
+    try {
+      await dir.delete(recursive: true);
+    } on FileSystemException {
+      // 測試留下的暫存檔：系統會清
+    }
+  });
+
+  group('帳號', () {
+    test('登出後換別的帳號登入：原本帳號的工作停著等，不會用新帳號送；原本的帳號回來才繼續', () async {
+      final log = <String>[];
+      String? current = 'b@example.com';
+      final queue = TransferQueue(
+        store: store,
+        clientFor: (link, account) => FakeClient(log, account: account),
+        currentAccount: () => current,
+      );
+      await queue.start();
+      final job = queue.addUpload(
+          space: 'drive', spaceName: '雲端硬碟', remotePath: 'a.txt', localPath: source.path, account: 'a@example.com');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(job.state, JobState.waitingForAccount);
+      expect(job.message, contains('a@example.com'));
+      expect(log, isEmpty, reason: '不能用 b 的帳號送 a 的工作');
+
+      current = 'A@example.com';
+      queue.accountChanged();
+      await until(() => job.state == JobState.done);
+      expect(log.first, 'start:a@example.com');
+      await queue.stop();
+    });
+
+    test('不用登入的工作（公開連結）不管誰登入都照做，而且不帶帳號', () async {
+      final log = <String>[];
+      final queue = TransferQueue(
+        store: store,
+        clientFor: (link, account) => FakeClient(log, account: account),
+        currentAccount: () => 'b@example.com',
+      );
+      await queue.start();
+      final job = queue.addUpload(space: 'link', spaceName: '連結', remotePath: 'a.txt', localPath: source.path, link: 'code');
+      await until(() => job.state == JobState.done);
+      expect(log.first, 'start:null');
+      await queue.stop();
+    });
+
+    test('舊版沒有記帳號的工作：當成讀進來時登入的帳號，並重寫佇列檔', () async {
+      await store.writeAsString(jsonEncode([
+        {
+          'id': 'old1',
+          'kind': 'upload',
+          'space': 'drive',
+          'space_name': '雲端硬碟',
+          'remote_path': 'a.txt',
+          'local_path': '/nowhere/a.txt',
+          'state': 'cancelled',
+          'created_at': '2026-12-06T01:00:00.000Z',
+        }
+      ]));
+      final queue = TransferQueue(
+        store: store,
+        clientFor: (link, account) => FakeClient([], account: account),
+        currentAccount: () => 'a@example.com',
+      );
+      await queue.start();
+      expect(queue.jobs.single.account, 'a@example.com');
+      final saved = jsonDecode(await store.readAsString()) as Map;
+      expect((saved['jobs'] as List).single['account'], 'a@example.com');
+      await queue.stop();
+    });
+  });
+
+  group('連結的隨機碼', () {
+    test('佇列檔裡不放隨機碼；重開時從 SecretStore 找回來', () async {
+      final secrets = MemorySecrets();
+      final first = TransferQueue(store: store, clientFor: (link, account) => FakeClient([]), secrets: secrets);
+      first.addUpload(
+          space: 'link', spaceName: '連結', remotePath: 'a.txt', localPath: source.path, link: 'secret-code', skipped: '略過');
+      await first.stop();
+      final text = await store.readAsString();
+      expect(text, isNot(contains('secret-code')));
+      expect(secrets.values.values, contains('secret-code'));
+
+      final again = TransferQueue(store: store, clientFor: (link, account) => FakeClient([]), secrets: secrets);
+      await again.start();
+      expect(again.jobs.single.link, 'secret-code');
+      // 清掉結束的工作後，沒人用的隨機碼也刪掉。
+      again.clearFinished();
+      await until(() => secrets.values.isEmpty);
+      await again.stop();
+    });
+
+    test('舊版佇列檔裡的隨機碼搬進 SecretStore，重寫的檔案不再有它', () async {
+      await store.writeAsString(jsonEncode([
+        {
+          'id': 'old1',
+          'kind': 'download',
+          'space': 'link',
+          'space_name': '連結',
+          'remote_path': 'a.txt',
+          'local_path': '${dir.path}/out.txt',
+          'link': 'plain-code',
+          'state': 'failed',
+          'message': '舊的失敗',
+          'created_at': '2026-12-06T01:00:00.000Z',
+        }
+      ]));
+      final secrets = MemorySecrets();
+      final queue = TransferQueue(store: store, clientFor: (link, account) => FakeClient([]), secrets: secrets);
+      await queue.start();
+      expect(queue.jobs.single.link, 'plain-code');
+      expect(secrets.values[TransferQueue.secretKey(linkRefOf('plain-code'))], 'plain-code');
+      expect(await store.readAsString(), isNot(contains('plain-code')));
+      await queue.stop();
+    });
+
+    test('找不到隨機碼的工作標成失敗並說明，不會當成不是經由連結去送', () async {
+      final log = <String>[];
+      final first = TransferQueue(store: store, clientFor: (link, account) => FakeClient(log), secrets: MemorySecrets());
+      first.addUpload(space: 'link', spaceName: '連結', remotePath: 'a.txt', localPath: source.path, link: 'gone');
+      await first.stop();
+      final again = TransferQueue(store: store, clientFor: (link, account) => FakeClient(log), secrets: MemorySecrets());
+      await again.start();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(again.jobs.single.state, JobState.failed);
+      expect(again.jobs.single.message, TransferQueue.lostLinkMessage);
+      again.retry(again.jobs.single.id);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(again.jobs.single.state, JobState.failed, reason: '重試也一樣，不會不帶連結送出');
+      expect(log, isEmpty);
+      await again.stop();
+    });
+  });
+
+  group('佇列檔', () {
+    test('同時存好幾次也不會寫壞', () async {
+      final queue = TransferQueue(store: store, clientFor: (link, account) => FakeClient([]));
+      for (var i = 0; i < 50; i++) {
+        queue.addUpload(space: 'drive', spaceName: '雲端硬碟', remotePath: 'f$i.txt', localPath: source.path, skipped: '略過');
+      }
+      await Future.wait([queue.stop(), queue.stop(), queue.stop(), queue.stop()]);
+      final saved = jsonDecode(await store.readAsString()) as Map;
+      expect((saved['jobs'] as List).length, 50);
+      expect(File('${store.path}.tmp').existsSync(), isFalse);
+    });
+
+    test('讀不懂的佇列檔改名留著，不刪', () async {
+      await store.writeAsString('[{"id": "x", 壞掉');
+      final queue = TransferQueue(store: store, clientFor: (link, account) => FakeClient([]));
+      await queue.start();
+      expect(queue.jobs, isEmpty);
+      expect(queue.setAside, isNotNull);
+      expect(await queue.setAside!.readAsString(), '[{"id": "x", 壞掉');
+      await queue.stop();
+    });
+  });
+
+  group('取消', () {
+    test('開上傳的請求還在路上時取消：回來後請服務丟掉那個上傳', () async {
+      final log = <String>[];
+      final client = FakeClient(log)..startGate = Completer<void>();
+      final queue = TransferQueue(store: store, clientFor: (link, account) => client);
+      await queue.start();
+      final job = queue.addUpload(space: 'drive', spaceName: '雲端硬碟', remotePath: 'a.txt', localPath: source.path);
+      await until(() => log.contains('start:null'));
+      await queue.cancel(job.id);
+      client.startGate!.complete();
+      await until(() => log.contains('cancel:u1'));
+      expect(job.state, JobState.cancelled);
+      expect(log, isNot(contains('send:u1')));
+      await queue.stop();
+    });
+
+    test('取消的同時剛好傳完：維持取消，說明已經傳完', () async {
+      final log = <String>[];
+      final client = FakeClient(log)..sendGate = Completer<void>();
+      final queue = TransferQueue(store: store, clientFor: (link, account) => client);
+      await queue.start();
+      final job = queue.addUpload(space: 'drive', spaceName: '雲端硬碟', remotePath: 'a.txt', localPath: source.path);
+      await until(() => log.contains('send:u1'));
+      client.sendGate!.complete(); // 最後一段已經送完、回應還在路上
+      await queue.cancel(job.id);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(job.state, JobState.cancelled);
+      expect(job.message, contains('已經傳完'));
+      await queue.stop();
+    });
+
+    test('請服務丟掉失敗（忙）就記下來，之後再請', () async {
+      final log = <String>[];
+      var busy = true;
+      final client = FakeClient(log)
+        ..sendGate = Completer<void>()
+        ..cancelError = () => busy ? ArthurDriveException(503, 'busy', '忙') : null;
+      final queue = TransferQueue(store: store, clientFor: (link, account) => client);
+      await queue.start();
+      final job = queue.addUpload(space: 'drive', spaceName: '雲端硬碟', remotePath: 'a.txt', localPath: source.path);
+      await until(() => log.contains('send:u1'));
+      await queue.cancel(job.id);
+      expect(queue.pendingDiscards.single.uploadId, 'u1');
+      expect(queue.pendingDiscards.single.nextTry, isNotNull);
+      await queue.stop();
+
+      // 重開後照樣記得
+      busy = false;
+      final again = TransferQueue(store: store, clientFor: (link, account) => client);
+      await again.start();
+      expect(again.pendingDiscards.single.uploadId, 'u1');
+      again.retryNow();
+      await until(() => again.pendingDiscards.isEmpty);
+      expect(log.where((l) => l == 'cancel:u1').length, 2);
+      await again.stop();
+    });
+  });
+
+  group('重新登入', () {
+    late HttpServer server;
+    var requests = 0;
+    setUp(() async {
+      requests = 0;
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        requests++;
+        request.response
+          ..statusCode = 401
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode({'error': 'unauthorized', 'message': '登入已失效'}));
+        await request.response.close();
+      });
+    });
+    tearDown(() => server.close(force: true));
+
+    test('重新登入換成別的帳號（丟錯）或沒換好憑證：原本的請求不再送', () async {
+      final client = UserClient(baseUrl: Uri.parse('http://127.0.0.1:${server.port}'), userAgent: 'test')..token = 'old';
+      client.reauthenticate = () async => throw ArthurDriveException(401, 'account_changed', '換了帳號');
+      await expectLater(client.delete('drive', 'a.txt'), throwsA(isA<ArthurDriveException>().having((e) => e.code, 'code', 'account_changed')));
+      expect(requests, 1);
+
+      client.token = 'old';
+      client.reauthenticate = () async => client.token = null;
+      await expectLater(client.delete('drive', 'a.txt'), throwsA(isA<ArthurDriveException>().having((e) => e.status, 'status', 401)));
+      expect(requests, 2);
+      client.close();
+    });
+  });
+}
