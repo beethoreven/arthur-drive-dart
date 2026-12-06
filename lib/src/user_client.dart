@@ -49,6 +49,9 @@ class ServiceInfo {
 
 typedef Progress = void Function(int done, int total);
 
+/// 資料夾資訊最多等多久。
+const statsTimeout = Duration(minutes: 5);
+
 class UserClient {
   UserClient({required Uri baseUrl, required String userAgent, HttpClient? httpClient})
       : transport = Transport(baseUrl: baseUrl, userAgent: userAgent, client: httpClient);
@@ -140,9 +143,12 @@ class UserClient {
     await transport.json('DELETE', spacePath(space, 'entries', path));
   }
 
-  /// 資料夾資訊：總大小、所有層的資料夾數與檔案數（空路徑＝那個空間的最上層）。資料夾很大時要算一下。
-  Future<FolderStats> stats(String space, String path) async =>
-      FolderStats.fromJson(await transport.json('GET', spacePath(space, 'stats', path)) as Map);
+  /// 資料夾資訊：總大小、所有層的資料夾數與檔案數（空路徑＝那個空間的最上層）。
+  ///
+  /// 服務沒有時間上限（整個雲端硬碟要走過每一個檔案），所以等得比一般的請求久；
+  /// 等不到時丟 OfflineException(timeout)，呼叫的人要當成「花太久了」，不是離線。
+  Future<FolderStats> stats(String space, String path, {Duration timeout = statsTimeout}) async =>
+      FolderStats.fromJson(await transport.json('GET', spacePath(space, 'stats', path), timeout: timeout) as Map);
 
   /// 從 path（空＝空間的最上層）往所有子資料夾找名稱含有 query 的項目（不分大小寫）。
   Future<SearchResults> search(String space, String path, String query) async {
