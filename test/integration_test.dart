@@ -70,6 +70,22 @@ void main() {
     final same = await c.uploadFile('drive', '相片/大檔.bin', file, overwrite: true);
     expect(same.state, 'unchanged', reason: '內容一樣不動');
 
+    // 資料夾資訊：跟磁碟上實際的大小與數目一樣。
+    var size = 0, folders = 0, files = 0;
+    await for (final item in Directory('${info['data']}/相片').list(recursive: true)) {
+      if (item is Directory) {
+        folders++;
+      } else if (item is File) {
+        files++;
+        size += await item.length();
+      }
+    }
+    final stats = await c.stats('drive', '相片');
+    expect([stats.path, stats.size, stats.folders, stats.files], ['相片', size, folders, files]);
+    final one = await c.stats('drive', '相片/大檔.bin');
+    expect([one.size, one.folders, one.files], [data.length, 0, 1]);
+    await expectLater(c.stats('drive', '沒有這個'), throwsA(isA<ArthurDriveException>().having((e) => e.status, 'status', 404)));
+
     final saved = await c.download('drive', '相片/大檔.bin', File('${scratch.path}/下載.bin'));
     expect(await saved.length(), data.length);
 

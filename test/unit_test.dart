@@ -96,6 +96,13 @@ void main() {
     });
   });
 
+  test('資料夾資訊照服務的欄位解析，缺的當 0', () {
+    final stats = FolderStats.fromJson({'path': '2026', 'size': 3435973837, 'folders': 12, 'files': 345});
+    expect([stats.path, stats.size, stats.folders, stats.files], ['2026', 3435973837, 12, 345]);
+    final empty = FolderStats.fromJson({'path': ''});
+    expect([empty.size, empty.folders, empty.files], [0, 0, 0]);
+  });
+
   group('佇列', () {
     test('略過的上傳直接記成取消並寫原因，不會送出', () async {
       final dir = await Directory.systemTemp.createTemp('arthur-drive-queue');

@@ -140,6 +140,10 @@ class UserClient {
     await transport.json('DELETE', spacePath(space, 'entries', path));
   }
 
+  /// 資料夾資訊：總大小、所有層的資料夾數與檔案數（空路徑＝那個空間的最上層）。資料夾很大時要算一下。
+  Future<FolderStats> stats(String space, String path) async =>
+      FolderStats.fromJson(await transport.json('GET', spacePath(space, 'stats', path)) as Map);
+
   // ------------------------------------------------------------ 下載與預覽
 
   /// 下載到 destination。中途斷線時從斷點接著下載（最多 [rules.downloadResumes] 次），之後丟出最後的錯誤。
