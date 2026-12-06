@@ -42,6 +42,14 @@
 
 服務回 401 時，`Transport` 呼叫 `reauthenticate`（由 App 提供，重新走 Google 登入），成功就重送一次；佇列裡的工作則標成「要重新登入」，登入後 `resumeAfterLogin()` 接著做。
 
+### App 版本太舊
+
+服務設了 App 的最低版本時，`ping()` 的 `minAppVersion` 會帶它；比它舊的 App 送其他請求會被回 426，`Transport` 把它變成 `AppTooOld`（`min` 是最低版本），並呼叫 `onAppTooOld`（App 用來換成「需要更新」的畫面）。佇列遇到它不把工作算失敗，而是停下來（`waitingForUpdate`），更新後的 App 讀同一份佇列檔接著傳。
+
+### 縮圖與批次
+
+`thumbnail()` 拿圖片的縮圖（服務產生的 WebP）；不是圖片或做不出縮圖時回 null，帶上次的 ETag 沒變時回 `notModified`。上傳一個資料夾、批次下載時，同一批的工作帶同一個 `Batch`（識別＋資料夾路徑），開續傳與換下載票的請求會加上 `X-Arthur-Batch`、`X-Arthur-Batch-Root`，服務把活動紀錄合成一筆。佇列檔（version 3）記著每件的批次，version 2 的照樣讀得懂。
+
 ### 不公開連結
 
 跟網頁一樣：先不帶登入憑證打開連結，服務回 `login_required` 時才帶。`link` 設定後每個請求都帶 `X-Arthur-Link`。
@@ -87,7 +95,7 @@ dart pub get
 dart test test/unit_test.dart
 ```
 
-整合測試會用 `tool/fake_host.py` 起一個拋棄式的服務（暫存資料夾、隨機的埠，兩個測試帳號、一條公開連結、一條不公開連結），測完就關。`ARTHUR_DRIVE_HOST_PYTHON` 指到服務虛擬環境的 python，沒設就略過：
+整合測試會用 `tool/fake_host.py` 起一個拋棄式的服務（暫存資料夾、隨機的埠，兩個測試帳號、一條公開連結、一條不公開連結），測完就關；縮圖、批次紀錄、App 版本太舊這幾個測試要服務 1.1.0 以上。`ARTHUR_DRIVE_HOST_PYTHON` 指到服務虛擬環境的 python，沒設就略過：
 
 ```powershell
 $env:ARTHUR_DRIVE_HOST_PYTHON = "..\arthur-drive-host\.venv\Scripts\python.exe"
@@ -140,6 +148,14 @@ When the service cannot be reached, it throws `OfflineException` with a reason (
 
 On 401, `Transport` calls `reauthenticate` (supplied by the app, which signs in with Google again) and, if it succeeds, sends the request once more. Jobs in the queue are marked "needs sign-in" and continue after `resumeAfterLogin()`.
 
+### App too old
+
+When the service sets a minimum app version, `ping()` carries it in `minAppVersion`; an older app gets 426 for other requests, which `Transport` turns into `AppTooOld` (`min` is the minimum version) while calling `onAppTooOld` (the app uses it to switch to an "update required" screen). The queue does not fail the job: it stops (`waitingForUpdate`), and the updated app picks up the same queue file.
+
+### Thumbnails and batches
+
+`thumbnail()` fetches an image's thumbnail (a WebP made by the service); it returns null when there is none, and `notModified` when the ETag from last time still matches. When uploading a folder or downloading several items, the jobs of one batch carry the same `Batch` (an id plus the folder's path); the requests that open an upload or ask for a download ticket then add `X-Arthur-Batch` and `X-Arthur-Batch-Root`, and the service records the batch as one log entry. The queue file (version 3) keeps each job's batch, and version 2 files still load.
+
 ### Sign-in links
 
 As on the web page: a link is first opened without the session token, and the token is added only when the service answers `login_required`. Once `link` is set, every request carries `X-Arthur-Link`.
@@ -185,7 +201,7 @@ dart pub get
 dart test test/unit_test.dart
 ```
 
-The integration tests start a throwaway service with `tool/fake_host.py` (temporary folder, random ports, two test accounts, one public link and one sign-in link) and stop it afterwards. Point `ARTHUR_DRIVE_HOST_PYTHON` at the python of the service's virtual environment; without it they are skipped:
+The integration tests start a throwaway service with `tool/fake_host.py` (temporary folder, random ports, two test accounts, one public link and one sign-in link) and stop it afterwards; the thumbnail, batch record and outdated-app tests need service 1.1.0 or later. Point `ARTHUR_DRIVE_HOST_PYTHON` at the python of the service's virtual environment; without it they are skipped:
 
 ```powershell
 $env:ARTHUR_DRIVE_HOST_PYTHON = "..\arthur-drive-host\.venv\Scripts\python.exe"

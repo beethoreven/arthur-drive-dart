@@ -14,12 +14,18 @@ class FakeClient extends UserClient {
   Completer<void>? startGate;
   Completer<void>? sendGate;
   Object? Function()? cancelError;
+  Object? Function()? startError;
+  final batches = <Batch?>[];
   int nextId = 1;
 
   @override
-  Future<RemoteUpload> startUpload(String space, String path, int size, String sha256, {bool overwrite = false}) async {
+  Future<RemoteUpload> startUpload(String space, String path, int size, String sha256,
+      {bool overwrite = false, Batch? batch}) async {
     log.add('start:$account');
+    batches.add(batch);
     if (startGate != null) await startGate!.future;
+    final error = startError?.call();
+    if (error != null) throw error;
     return RemoteUpload(id: 'u${nextId++}', path: path, size: size, offset: 0, sha256: sha256);
   }
 
@@ -227,6 +233,68 @@ void main() {
       expect(queue.jobs, isEmpty);
       expect(queue.setAside, isNotNull);
       expect(await queue.setAside!.readAsString(), '[{"id": "x", 壞掉');
+      await queue.stop();
+    });
+  });
+
+  group('批次與版本', () {
+    test('上傳資料夾的批次帶到開上傳的請求，也存進佇列檔（version 3），重開後還在', () async {
+      final client = FakeClient([]);
+      final queue = TransferQueue(store: store, clientFor: (link, account) => client);
+      await queue.start();
+      final job = queue.addUpload(
+          space: 'drive', spaceName: '雲端硬碟', remotePath: '相簿/a.txt', localPath: source.path, batch: const Batch('b1', '相簿'));
+      await until(() => job.state == JobState.done);
+      expect(client.batches.single?.id, 'b1');
+      expect(client.batches.single?.root, '相簿');
+      await queue.stop();
+      final saved = jsonDecode(await store.readAsString()) as Map;
+      expect(saved['version'], 3);
+      expect((saved['jobs'] as List).single['batch_id'], 'b1');
+
+      final again = TransferQueue(store: store, clientFor: (link, account) => client);
+      await again.start();
+      expect(again.jobs.single.batch?.root, '相簿');
+      await again.stop();
+    });
+
+    test('version 2 的佇列檔照樣讀得懂，沒有批次', () async {
+      await store.writeAsString(jsonEncode({
+        'version': 2,
+        'jobs': [
+          {
+            'id': 'v2',
+            'kind': 'download',
+            'space': 'drive',
+            'space_name': '雲端硬碟',
+            'remote_path': 'a.txt',
+            'local_path': '/nowhere/a.txt',
+            'account': null,
+            'state': 'cancelled',
+            'created_at': '2026-12-06T01:00:00.000Z',
+          }
+        ],
+        'discards': [],
+      }));
+      final queue = TransferQueue(store: store, clientFor: (link, account) => FakeClient([]));
+      await queue.start();
+      expect(queue.jobs.single.id, 'v2');
+      expect(queue.jobs.single.batch, isNull);
+      expect(queue.setAside, isNull);
+      await queue.stop();
+    });
+
+    test('服務說 App 太舊（426）：工作不算失敗、留在佇列，佇列停下來', () async {
+      final client = FakeClient([])..startError = () => AppTooOld(426, 'app_too_old', '要先更新', extra: {'min': '1.1.0'});
+      final queue = TransferQueue(store: store, clientFor: (link, account) => client);
+      await queue.start();
+      final first = queue.addUpload(space: 'drive', spaceName: '雲端硬碟', remotePath: 'a.txt', localPath: source.path);
+      await until(() => queue.waitingForUpdate);
+      final second = queue.addUpload(space: 'drive', spaceName: '雲端硬碟', remotePath: 'b.txt', localPath: source.path);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(first.state, JobState.queued);
+      expect(second.state, JobState.queued);
+      expect(client.log.where((e) => e.startsWith('start')).length, 1, reason: '停下來之後不再送');
       await queue.stop();
     });
   });

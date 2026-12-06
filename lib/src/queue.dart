@@ -78,6 +78,8 @@ class TransferJob {
     String? linkRef,
     this.account,
     this.localAccess,
+    this.batchId,
+    this.batchRoot,
     this.overwrite = false,
     this.state = JobState.queued,
     this.uploadId,
@@ -108,6 +110,8 @@ class TransferJob {
       account: json['account'] as String?,
       accountKnown: json.containsKey('account'),
       localAccess: json['local_access'] as String?,
+      batchId: json['batch_id'] as String?,
+      batchRoot: json['batch_root'] as String?,
       overwrite: json['overwrite'] == true,
       state: JobState.values.byName(json['state'] as String),
       uploadId: json['upload_id'] as String?,
@@ -148,6 +152,13 @@ class TransferJob {
   /// 重開 App 後要重新取得本機檔案存取權時用的資料（由 App 決定內容，例如 Mac 沙盒的 security-scoped bookmark）；
   /// 佇列只負責存著，重開時交給 [TransferQueue.regainAccess]。
   final String? localAccess;
+
+  /// 同一批（上傳一個資料夾、批次下載）的識別與那個資料夾的路徑：服務把同一批的活動紀錄合成一筆。
+  /// 沒有（單獨的檔案）就是 null。
+  final String? batchId;
+  final String? batchRoot;
+
+  Batch? get batch => batchId == null || batchRoot == null ? null : Batch(batchId!, batchRoot!);
   final bool overwrite;
   JobState state;
   String? uploadId;
@@ -178,6 +189,8 @@ class TransferJob {
         'link_ref': linkRef,
         'account': account,
         'local_access': localAccess,
+        'batch_id': batchId,
+        'batch_root': batchRoot,
         'overwrite': overwrite,
         'state': state.name,
         'upload_id': uploadId,
@@ -287,6 +300,7 @@ class TransferQueue {
   bool _started = false;
   bool _stopped = false;
   bool _needsLogin = false;
+  bool _appTooOld = false;
   Timer? _saveTimer;
   Future<void> _saving = Future.value();
 
@@ -305,6 +319,9 @@ class TransferQueue {
   List<PendingDiscard> get pendingDiscards => List.unmodifiable(_discards);
 
   bool get waitingForLogin => _needsLogin;
+
+  /// 服務說這個 App 版本太舊（426）：佇列停下來，工作原封不動等更新後的 App 接著傳。
+  bool get waitingForUpdate => _appTooOld;
 
   static String secretKey(String linkRef) => 'arthur_drive_link_$linkRef';
 
@@ -481,6 +498,7 @@ class TransferQueue {
     bool overwrite = false,
     String? skipped,
     String? localAccess,
+    Batch? batch,
   }) =>
       _add(TransferJob(
         id: _newId(),
@@ -492,6 +510,8 @@ class TransferQueue {
         link: link,
         account: account,
         localAccess: localAccess,
+        batchId: batch?.id,
+        batchRoot: batch?.root,
         overwrite: overwrite,
         // 使用者決定不傳的（例如同名的檔案選了略過）：直接記成取消並寫原因，傳輸頁照樣列出來。
         state: skipped == null ? JobState.queued : JobState.cancelled,
@@ -505,6 +525,7 @@ class TransferQueue {
     required String localPath,
     String? link,
     String? account,
+    Batch? batch,
   }) =>
       _add(TransferJob(
         id: _newId(),
@@ -515,6 +536,8 @@ class TransferQueue {
         localPath: localPath,
         link: link,
         account: account,
+        batchId: batch?.id,
+        batchRoot: batch?.root,
       ));
 
   /// 取消一件（正在傳的會中斷；上傳會請服務丟掉收到一半的內容，請不成就之後再請）。
@@ -718,7 +741,7 @@ class TransferQueue {
   }
 
   TransferJob? _next() {
-    if (_needsLogin) return null;
+    if (_needsLogin || _appTooOld) return null;
     if (_reconcileAccounts()) _changed();
     final now = _clock();
     for (final job in _jobs) {
@@ -838,6 +861,14 @@ class TransferQueue {
   }
 
   void _onServiceError(TransferJob job, ArthurDriveException e) {
+    if (e is AppTooOld) {
+      // 不算失敗：更新後的 App 讀同一份佇列檔，從這裡接著傳。
+      _appTooOld = true;
+      job
+        ..state = JobState.queued
+        ..message = e.message;
+      return;
+    }
     if (e.code == 'incomplete') {
       // 送到一半連線斷了，服務已經記下收到哪裡：馬上接著送。
       job
@@ -896,7 +927,8 @@ class TransferQueue {
       _changed();
       job.sha256 = await sha256OfFile(file, cancel: cancel);
       job.message = null;
-      upload = await client.startUpload(job.space, job.remotePath, size, job.sha256!, overwrite: job.overwrite);
+      upload = await client.startUpload(job.space, job.remotePath, size, job.sha256!,
+          overwrite: job.overwrite, batch: job.batch);
       if (job.state == JobState.cancelled) {
         // 開上傳的請求還在路上時按了取消：那時還不知道編號，現在請服務丟掉。
         await _discardRemote(upload.id, job);
@@ -920,7 +952,8 @@ class TransferQueue {
   Future<void> _download(UserClient client, TransferJob job, CancelToken cancel) async {
     final destination = File(job.localPath);
     await destination.parent.create(recursive: true);
-    await client.download(job.space, job.remotePath, destination, cancel: cancel, onProgress: (done, total) {
+    await client.download(job.space, job.remotePath, destination, cancel: cancel, batch: job.batch,
+        onProgress: (done, total) {
       job
         ..done = done
         ..total = total;
@@ -963,7 +996,8 @@ class TransferQueue {
       await store.parent.create(recursive: true);
       final tmp = File('${store.path}.tmp');
       final data = {
-        'version': 2,
+        // 3：多了 batch_id、batch_root（version 2 的檔案照樣讀得懂，沒有就是 null）。
+        'version': 3,
         'jobs': [for (final job in _jobs) job.toJson()],
         'discards': [for (final pending in _discards) pending.toJson()],
       };

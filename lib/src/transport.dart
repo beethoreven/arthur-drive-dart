@@ -70,6 +70,10 @@ class Transport {
   /// 重新登入的是另一個帳號時也一定要丟錯：原本的請求是替原本的帳號送的，不能用新帳號再送一次。
   Future<void> Function()? reauthenticate;
 
+  /// 任何請求被回 426（App 版本低於服務設的最低版本）時呼叫，例如換成「需要更新」的畫面。
+  /// 該請求照樣丟出 [AppTooOld]。
+  void Function(AppTooOld error)? onAppTooOld;
+
   /// 重新登入（[reauthenticate]）；回來時沒有換好憑證就當成登入失效，不重送。
   Future<void> reauthenticateOrThrow() async {
     await reauthenticate!();
@@ -92,8 +96,10 @@ class Transport {
     bool retryOn401 = true,
     Duration timeout = rules.responseTimeout,
     CancelToken? cancel,
+    Map<String, String> headers = const {},
   }) async {
-    final headers = authHeaders(auth: auth);
+    final extraHeaders = headers;
+    headers = {...authHeaders(auth: auth), ...extraHeaders};
     final sentToken = headers.containsKey('Authorization');
     final bytes = body == null ? null : utf8.encode(jsonEncode(body));
     final response = await open(
@@ -108,7 +114,8 @@ class Transport {
     if (response.statusCode == 401 && sentToken && retryOn401 && reauthenticate != null) {
       await _drain(response);
       await reauthenticateOrThrow();
-      return json(method, path, body: body, auth: auth, retryOn401: false, timeout: timeout, cancel: cancel);
+      return json(method, path,
+          body: body, auth: auth, retryOn401: false, timeout: timeout, cancel: cancel, headers: extraHeaders);
     }
     final text = await _readText(response, timeout);
     if (response.statusCode < 200 || response.statusCode >= 300) throw errorFrom(response, text);
@@ -253,6 +260,13 @@ class Transport {
       for (final entry in data.entries)
         if (entry.key != 'error' && entry.key != 'message') entry.key.toString(): entry.value,
     };
+    if (response.statusCode == 426) {
+      final error = AppTooOld(response.statusCode, code,
+          data['message'] is String ? data['message'] as String : '這個版本太舊了，要先更新才能用',
+          retryAfter: retryAfter, extra: extra);
+      onAppTooOld?.call(error);
+      return error;
+    }
     return ArthurDriveException(
       response.statusCode,
       code,

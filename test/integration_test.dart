@@ -5,6 +5,7 @@
 @TestOn('vm')
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -24,12 +25,34 @@ void main() {
   late Map<String, dynamic> info;
   late Uri base;
   late Directory scratch;
+  final lines = <String>[];
+  final waiting = <Completer<String>>[];
+
+  Future<String> nextLine() {
+    if (lines.isNotEmpty) return Future.value(lines.removeAt(0));
+    final next = Completer<String>();
+    waiting.add(next);
+    return next.future.timeout(const Duration(seconds: 60));
+  }
+
+  /// 對拋棄式的服務下指令（tool/fake_host.py 最後那段），回它印的那一行 JSON。
+  Future<Object?> command(String text) async {
+    host.stdin.writeln(text);
+    await host.stdin.flush();
+    return jsonDecode(await nextLine());
+  }
 
   setUpAll(() async {
     host = await Process.start(python, ['tool/fake_host.py'], environment: {'PYTHONUTF8': '1'});
     host.stderr.transform(utf8.decoder).listen((_) {});
-    final line = await host.stdout.transform(utf8.decoder).transform(const LineSplitter()).first.timeout(const Duration(seconds: 60));
-    info = jsonDecode(line) as Map<String, dynamic>;
+    host.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
+      if (waiting.isNotEmpty) {
+        waiting.removeAt(0).complete(line);
+      } else {
+        lines.add(line);
+      }
+    });
+    info = jsonDecode(await nextLine()) as Map<String, dynamic>;
     base = Uri.parse('http://127.0.0.1:${info['public_port']}');
     scratch = await Directory.systemTemp.createTemp('arthur-drive-dart-');
   });
@@ -173,6 +196,62 @@ void main() {
     for (final c in [here, there, stale]) {
       c.close();
     }
+  });
+
+  test('縮圖：做得出來的回 webp 與 ETag，相同的回 304，文字檔沒有縮圖', () async {
+    final c = client();
+    await c.login('good:owner@example.com');
+    final thumb = (await c.thumbnail('drive', '相片/圖.png'))!;
+    expect(thumb.notModified, isFalse);
+    expect(String.fromCharCodes(thumb.bytes!.sublist(8, 12)), 'WEBP');
+    expect(thumb.etag, isNotNull);
+    final again = (await c.thumbnail('drive', '相片/圖.png', etag: thumb.etag))!;
+    expect([again.notModified, again.bytes], [true, null]);
+    expect(await c.thumbnail('drive', '相片/a.txt'), isNull);
+    c.close();
+  });
+
+  test('批次：同一批的上傳與下載在活動紀錄裡各只有一筆', () async {
+    final c = client();
+    await c.login('good:owner@example.com');
+    final up = Batch.create('相片/假期');
+    for (final name in ['一.txt', '二.txt', '子/三.txt']) {
+      final file = File('${scratch.path}/批次-${name.replaceAll('/', '-')}')..writeAsStringSync(name);
+      await c.uploadFile('drive', '相片/假期/$name', file, batch: up);
+    }
+    final down = Batch.create('相片/假期');
+    for (final name in ['一.txt', '二.txt']) {
+      await c.download('drive', '相片/假期/$name', File('${scratch.path}/批次下載-$name'), batch: down);
+    }
+    final events = (await command('events') as List).cast<Map<String, dynamic>>();
+    Map<String, dynamic> detailOf(Map<String, dynamic> e) =>
+        e['detail'] is String ? jsonDecode(e['detail'] as String) as Map<String, dynamic> : (e['detail'] as Map).cast<String, dynamic>();
+    final folder = events.where((e) => e['action'] == 'upload_folder' && e['path'] == '相片/假期').toList();
+    expect(folder, hasLength(1));
+    expect(detailOf(folder.single)['count'], 3);
+    final batch = events.where((e) => e['action'] == 'download_batch' && e['path'] == '相片/假期').toList();
+    expect(batch, hasLength(1));
+    expect(detailOf(batch.single)['count'], 2);
+    expect(events.where((e) => e['action'] == 'upload' && '${e['path']}'.startsWith('相片/假期')), isEmpty);
+    c.close();
+  });
+
+  test('App 版本太舊：ping 照樣回、帶最低版本，其他請求回 426，通知 onAppTooOld', () async {
+    final c = client();
+    await c.login('good:owner@example.com');
+    expect(await command('min 9.0.0'), {'ok': true});
+    try {
+      expect((await c.ping()).minAppVersion, '9.0.0');
+      AppTooOld? heard;
+      c.onAppTooOld = (e) => heard = e;
+      await expectLater(c.list('drive', ''), throwsA(isA<AppTooOld>().having((e) => e.min, 'min', '9.0.0')));
+      expect(heard?.min, '9.0.0');
+    } finally {
+      expect(await command('min -'), {'ok': true});
+    }
+    expect((await c.ping()).minAppVersion, isNull);
+    expect((await c.list('drive', '')).entries, isNotEmpty);
+    c.close();
   });
 
   test('佇列：上傳與下載排隊完成，連不上時等待', () async {

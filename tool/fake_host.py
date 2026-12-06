@@ -9,6 +9,8 @@
 - owner@example.com 是擁有者；
 - friend@example.com 被分享了「共用」資料夾（編輯）；
 - 「公開」資料夾有一條公開連結（只能檢視），「收件」資料夾有一條不公開、可以編輯的連結。
+
+之後從標準輸入收指令（見 main 的最後），需要阿舍雲服務 1.1.0 以上。
 """
 
 from __future__ import annotations
@@ -43,6 +45,9 @@ def main() -> None:
             (data / folder).mkdir(parents=True)
         (data / "公開" / "說明.txt").write_text("hello from arthur drive\n", encoding="utf-8")
         (data / "相片" / "a.txt").write_bytes(b"0123456789" * 100_000)
+        from PIL import Image  # 服務 1.1.0 起的相依套件
+
+        Image.new("RGB", (640, 480), (200, 160, 40)).save(data / "相片" / "圖.png")
         home = Home(root / "home")
         home.ensure()
         service = Service(home, power=ThreadPower(), google_verifier=fake_verifier, manage_power=False)
@@ -71,7 +76,18 @@ def main() -> None:
             flush=True,
         )
         try:
-            sys.stdin.read()
+            # 標準輸入一行一個指令，各回一行 JSON（給整合測試用）；被關掉就結束。
+            #   min <版本>｜min -   設定（或清掉）App 的最低版本
+            #   events             最近的活動紀錄
+            for line in sys.stdin:
+                command, _, arg = line.strip().partition(" ")
+                if command == "min":
+                    settings.min_app_version = None if arg in ("", "-") else arg
+                    print(json.dumps({"ok": True}), flush=True)
+                elif command == "events":
+                    print(json.dumps(service.events.query(limit=50), ensure_ascii=False, default=str), flush=True)
+                else:
+                    print(json.dumps({"error": command}), flush=True)
         finally:
             service.stop()
 

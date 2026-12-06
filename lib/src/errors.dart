@@ -34,6 +34,14 @@ class ArthurDriveException implements Exception {
   String toString() => 'ArthurDriveException($status $code: $message)';
 }
 
+/// 這個 App 的版本低於服務設的最低版本（426 `app_too_old`）：要先更新才能用。
+class AppTooOld extends ArthurDriveException {
+  AppTooOld(super.status, super.code, super.message, {super.retryAfter, super.extra});
+
+  /// 服務要求的最低版本（例如 `1.1.0`）。
+  String? get min => extra['min'] as String?;
+}
+
 /// 為什麼連不上阿舍雲。
 enum OfflineReason {
   /// 連線（或等回應）超過時間。

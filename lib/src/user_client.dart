@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -34,17 +35,59 @@ class Session {
 
 /// 服務的基本資訊（不用登入）。
 class ServiceInfo {
-  const ServiceInfo({required this.version, required this.googleClientId, required this.loginReady});
+  const ServiceInfo({required this.version, required this.googleClientId, required this.loginReady, this.minAppVersion});
 
   factory ServiceInfo.fromJson(Map json) => ServiceInfo(
         version: (json['version'] as String?) ?? '',
         googleClientId: json['google_client_id'] as String?,
         loginReady: json['login_ready'] == true,
+        minAppVersion: json['min_app_version'] as String?,
       );
 
   final String version;
   final String? googleClientId;
   final bool loginReady;
+
+  /// 服務設的 App 最低版本（null＝不限制）。App 低於它時，其他請求會被回 426。
+  final String? minAppVersion;
+}
+
+/// 同一批的請求（上傳一個資料夾、批次下載）：服務把它們的活動紀錄合成一筆。
+class Batch {
+  const Batch(this.id, this.root);
+
+  /// 新的一批：識別是隨機的 UUID（第 4 版）。
+  factory Batch.create(String root) {
+    final random = Random.secure();
+    final bytes = [for (var i = 0; i < 16; i++) random.nextInt(256)];
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    final hex = [for (final b in bytes) b.toRadixString(16).padLeft(2, '0')].join();
+    return Batch(
+        '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}',
+        root);
+  }
+
+  /// 用戶端產生，一批一個（例如 UUID）。
+  final String id;
+
+  /// 那個資料夾在這個空間裡的路徑。
+  final String root;
+
+  Map<String, String> get headers => {
+        'X-Arthur-Batch': id,
+        'X-Arthur-Batch-Root': Uri.encodeComponent(rules.normalizePath(root)),
+      };
+}
+
+/// 縮圖：[bytes] 是 WebP；帶的 ETag 跟服務的一樣（304）時 [bytes] 是 null，沿用手上那份。
+class Thumbnail {
+  const Thumbnail(this.bytes, this.etag);
+
+  final Uint8List? bytes;
+  final String? etag;
+
+  bool get notModified => bytes == null;
 }
 
 typedef Progress = void Function(int done, int total);
@@ -67,6 +110,9 @@ class UserClient {
 
   /// 帶登入憑證的請求被回 401 時呼叫（例如叫出登入畫面）。成功時要已經換好 [token]。
   set reauthenticate(Future<void> Function()? handler) => transport.reauthenticate = handler;
+
+  /// 任何請求被回 426（App 版本太舊）時呼叫。
+  set onAppTooOld(void Function(AppTooOld error)? handler) => transport.onAppTooOld = handler;
 
   // ------------------------------------------------------------ 登入
 
@@ -171,7 +217,8 @@ class UserClient {
   ///
   /// 內容先寫進 `<destination>.part`，下載完才改名；`.part` 已經有內容時從那裡接著下載
   /// （檔案在服務那邊改過了就從頭來）。
-  Future<File> download(String space, String path, File destination, {Progress? onProgress, CancelToken? cancel}) async {
+  Future<File> download(String space, String path, File destination,
+      {Progress? onProgress, CancelToken? cancel, Batch? batch}) async {
     final part = File('${destination.path}.part');
     var resumes = 0;
     String? validator;
@@ -180,7 +227,7 @@ class UserClient {
       final have = await part.exists() ? await part.length() : 0;
       try {
         final ticket = await transport.json('POST', '/web/v1/spaces/${Uri.encodeComponent(space)}/tickets',
-            body: {'path': path}, cancel: cancel);
+            body: {'path': path}, cancel: cancel, headers: batch?.headers ?? const {});
         final ticketUrl = (ticket as Map)['url'] as String;
         final headers = <String, String>{
           if (have > 0) 'Range': 'bytes=$have-',
@@ -237,6 +284,30 @@ class UserClient {
     return builder.takeBytes();
   }
 
+  /// 圖片的縮圖（長邊 320 px 的 WebP，由服務產生）。沒有縮圖（不是圖片、太大、做不出來）回 null，
+  /// 呼叫的人改顯示一般圖示、不要重試。帶 [etag]（上次拿到的）時，沒變就回 [Thumbnail.notModified]。
+  Future<Thumbnail?> thumbnail(String space, String path, {String? etag, CancelToken? cancel}) async {
+    final response = await transport.open('GET', spacePath(space, 'thumbnail', path),
+        headers: {if (etag != null) 'If-None-Match': etag}, cancel: cancel);
+    if (response.statusCode == 401 && token != null && transport.reauthenticate != null) {
+      await response.drain<void>();
+      await transport.reauthenticateOrThrow();
+      return thumbnail(space, path, etag: etag, cancel: cancel);
+    }
+    if (response.statusCode == 304) {
+      await response.drain<void>();
+      return Thumbnail(null, response.headers.value('etag') ?? etag);
+    }
+    if (response.statusCode == 415) {
+      await response.drain<void>();
+      return null;
+    }
+    if (response.statusCode != 200) throw await transport.errorOf(response);
+    final builder = BytesBuilder(copy: false);
+    await transport.readWithStall(response, builder.add, cancel: cancel);
+    return Thumbnail(builder.takeBytes(), response.headers.value('etag'));
+  }
+
   // ------------------------------------------------------------ 上傳
 
   /// 上傳前先問：權限、大小、空間、位置都在送出內容之前回答；同名的檔案回 true（讓畫面先問要不要覆蓋）。
@@ -247,9 +318,12 @@ class UserClient {
   }
 
   /// 開一個可以續傳的上傳。
-  Future<RemoteUpload> startUpload(String space, String path, int size, String sha256, {bool overwrite = false}) async {
+  /// 上傳一個資料夾時每個檔案帶同一個 [batch]（之後的 PATCH 不用帶，服務記在這個續傳上）。
+  Future<RemoteUpload> startUpload(String space, String path, int size, String sha256,
+      {bool overwrite = false, Batch? batch}) async {
     final reply = await transport.json('POST', '/web/v1/spaces/${Uri.encodeComponent(space)}/resumable',
-        body: {'path': rules.normalizePath(path), 'size': size, 'sha256': sha256, 'overwrite': overwrite});
+        body: {'path': rules.normalizePath(path), 'size': size, 'sha256': sha256, 'overwrite': overwrite},
+        headers: batch?.headers ?? const {});
     return RemoteUpload.fromJson(reply as Map);
   }
 
@@ -313,10 +387,10 @@ class UserClient {
 
   /// 一次做完：算檢查碼、開上傳、送完。傳到一半斷線時丟 [OfflineException]（要續傳請用 [TransferQueue]）。
   Future<UploadResult> uploadFile(String space, String path, File file,
-      {bool overwrite = false, Progress? onProgress, CancelToken? cancel}) async {
+      {bool overwrite = false, Progress? onProgress, CancelToken? cancel, Batch? batch}) async {
     final size = await file.length();
     final digest = await sha256OfFile(file, cancel: cancel);
-    final upload = await startUpload(space, path, size, digest, overwrite: overwrite);
+    final upload = await startUpload(space, path, size, digest, overwrite: overwrite, batch: batch);
     return sendUpload(upload, file, onProgress: onProgress, cancel: cancel);
   }
 
