@@ -96,6 +96,15 @@ class UserClient {
     token = null;
   }
 
+  /// 登出這個帳號在所有裝置上的登入（包括這裡）。失敗就丟出錯誤、這裡的憑證照留著（還是登入的）；
+  /// 成功回傳作廢了幾個登入，並忘掉這裡的憑證。
+  Future<int> logoutAll() async {
+    final reply = await transport.json('POST', '/web/v1/auth/logout-all', retryOn401: false, timeout: const Duration(seconds: 15));
+    token = null;
+    final revoked = reply is Map ? reply['revoked'] : null;
+    return revoked is int ? revoked : 0;
+  }
+
   Future<Me> me() async => Me.fromJson(await transport.json('GET', '/web/v1/me', retryOn401: false) as Map);
 
   Future<LinkInfo> linkInfo() async => LinkInfo.fromJson(await transport.json('GET', '/web/v1/link', retryOn401: false) as Map);

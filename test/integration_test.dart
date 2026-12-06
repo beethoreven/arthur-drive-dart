@@ -157,6 +157,24 @@ void main() {
     signedIn.close();
   });
 
+  test('登出所有裝置：每個登入都失效，成功才忘掉這裡的憑證', () async {
+    final here = client();
+    final there = client();
+    await here.login('good:friend@example.com');
+    await there.login('good:friend@example.com');
+    expect(await here.logoutAll(), greaterThanOrEqualTo(2));
+    expect(here.token, isNull);
+    await expectLater(there.me(), throwsA(isA<ArthurDriveException>().having((e) => e.status, 'status', 401)));
+
+    // 失敗（這裡的憑證已經作廢）：丟出錯誤，憑證照留著。
+    final stale = client()..token = 'not-a-real-token';
+    await expectLater(stale.logoutAll(), throwsA(isA<ArthurDriveException>()));
+    expect(stale.token, 'not-a-real-token');
+    for (final c in [here, there, stale]) {
+      c.close();
+    }
+  });
+
   test('佇列：上傳與下載排隊完成，連不上時等待', () async {
     String? token;
     final login = client();

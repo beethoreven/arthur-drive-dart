@@ -96,6 +96,13 @@ void main() {
     });
   });
 
+  test('請求太多（429）是等一下再試，不是離線也不是登出', () {
+    expect(classify(429, 'rate_limited', method: 'GET'), Outcome.retry);
+    final e = ArthurDriveException(429, 'rate_limited', '請求太多，稍後再試', retryAfter: 30);
+    expect(describeError(e), '請求太多，稍後再試（約 30 秒後）');
+    expect(backoff(1, retryAfter: 30, rng: () => 0.5), greaterThanOrEqualTo(const Duration(seconds: 30)));
+  });
+
   test('資料夾資訊照服務的欄位解析，缺的當 0', () {
     final stats = FolderStats.fromJson({'path': '2026', 'size': 3435973837, 'folders': 12, 'files': 345});
     expect([stats.path, stats.size, stats.folders, stats.files], ['2026', 3435973837, 12, 345]);
