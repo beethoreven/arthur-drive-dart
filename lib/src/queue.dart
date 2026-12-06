@@ -52,6 +52,7 @@ class TransferJob {
     required this.remotePath,
     required this.localPath,
     this.link,
+    this.localAccess,
     this.overwrite = false,
     this.state = JobState.queued,
     this.uploadId,
@@ -73,6 +74,7 @@ class TransferJob {
         remotePath: json['remote_path'] as String,
         localPath: json['local_path'] as String,
         link: json['link'] as String?,
+        localAccess: json['local_access'] as String?,
         overwrite: json['overwrite'] == true,
         state: JobState.values.byName(json['state'] as String),
         uploadId: json['upload_id'] as String?,
@@ -99,6 +101,10 @@ class TransferJob {
 
   /// 經由連結時的隨機碼。
   final String? link;
+
+  /// 重開 App 後要重新取得本機檔案存取權時用的資料（由 App 決定內容，例如 Mac 沙盒的 security-scoped bookmark）；
+  /// 佇列只負責存著，重開時交給 [TransferQueue.regainAccess]。
+  final String? localAccess;
   final bool overwrite;
   JobState state;
   String? uploadId;
@@ -125,6 +131,7 @@ class TransferJob {
         'remote_path': remotePath,
         'local_path': localPath,
         'link': link,
+        'local_access': localAccess,
         'overwrite': overwrite,
         'state': state.name,
         'upload_id': uploadId,
@@ -143,8 +150,15 @@ class TransferJob {
 typedef ClientFor = UserClient Function(String? link);
 
 class TransferQueue {
-  TransferQueue({required this.store, required this.clientFor, this.schedule, DateTime Function()? clock})
+  TransferQueue({required this.store, required this.clientFor, this.schedule, this.regainAccess, DateTime Function()? clock})
       : _clock = clock ?? (() => DateTime.now().toUtc());
+
+  /// 重開時，還沒傳完、帶 [TransferJob.localAccess] 的上傳先交給它重新取得檔案的存取權；
+  /// 回 false（或丟錯）的那件標成失敗並說明，不會默默卡住。
+  final Future<bool> Function(TransferJob job)? regainAccess;
+
+  /// 重新取得存取權失敗時，那一件寫的原因。
+  static const lostAccessMessage = '重開 App 後讀不到這個檔案（沒有存取權）：請重新拖進來上傳';
 
   /// 佇列存在這個 JSON 檔（App 關掉再打開時讀回來）。
   final File store;
@@ -189,6 +203,24 @@ class TransferQueue {
         // 壞掉的佇列檔：從空的開始（不讓 App 打不開）。
       }
     }
+    final regain = regainAccess;
+    if (regain != null) {
+      for (final job in _jobs) {
+        if (job.kind != JobKind.upload || job.state.finished || job.localAccess == null) continue;
+        bool ok;
+        try {
+          ok = await regain(job);
+        } on Object {
+          ok = false;
+        }
+        if (!ok) {
+          job
+            ..state = JobState.failed
+            ..message = lostAccessMessage;
+          _changed();
+        }
+      }
+    }
     _emit();
     unawaited(_loop());
   }
@@ -208,6 +240,7 @@ class TransferQueue {
     String? link,
     bool overwrite = false,
     String? skipped,
+    String? localAccess,
   }) =>
       _add(TransferJob(
         id: _newId(),
@@ -217,6 +250,7 @@ class TransferQueue {
         remotePath: rules.normalizePath(remotePath),
         localPath: localPath,
         link: link,
+        localAccess: localAccess,
         overwrite: overwrite,
         // 使用者決定不傳的（例如同名的檔案選了略過）：直接記成取消並寫原因，傳輸頁照樣列出來。
         state: skipped == null ? JobState.queued : JobState.cancelled,

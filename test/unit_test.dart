@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:arthur_drive/arthur_drive.dart';
@@ -132,6 +133,39 @@ void main() {
       expect(job.message, '已略過（有同名的檔案）');
       expect(asked, 0);
       await queue.stop();
+    });
+
+    test('重開時取不回檔案存取權的上傳標成失敗並說明，取得回來的照常排隊', () async {
+      final dir = await Directory.systemTemp.createTemp('arthur-drive-queue');
+      addTearDown(() => dir.delete(recursive: true));
+      final store = File('${dir.path}/queue.json');
+      // 連不上的位址：照常排隊的那件只會變成等待連線。
+      UserClient offline(String? link) => UserClient(baseUrl: Uri.parse('http://127.0.0.1:9'), userAgent: 'test');
+      final first = TransferQueue(store: store, clientFor: offline, schedule: () => null);
+      // 不 start：只用來把兩件工作寫進佇列檔。
+      final lost = first.addUpload(space: 'drive', spaceName: '雲端硬碟', remotePath: 'a.txt', localPath: '/x/a.txt', localAccess: 'bad');
+      final kept = first.addUpload(space: 'drive', spaceName: '雲端硬碟', remotePath: 'b.txt', localPath: '/x/b.txt', localAccess: 'good');
+      final plain = first.addUpload(space: 'drive', spaceName: '雲端硬碟', remotePath: 'c.txt', localPath: '/x/c.txt');
+      await first.stop();
+      expect(jsonDecode(await store.readAsString()), contains(containsPair('local_access', 'bad')));
+
+      final asked = <String>[];
+      final again = TransferQueue(
+        store: store,
+        clientFor: offline,
+        regainAccess: (job) async {
+          asked.add(job.localAccess!);
+          return job.localAccess == 'good';
+        },
+      );
+      await again.start();
+      final byId = {for (final j in again.jobs) j.id: j};
+      expect(asked, ['bad', 'good'], reason: '沒有存取資料的不用問');
+      expect(byId[lost.id]!.state, JobState.failed);
+      expect(byId[lost.id]!.message, TransferQueue.lostAccessMessage);
+      expect(byId[kept.id]!.state, isNot(JobState.failed));
+      expect(byId[plain.id]!.state, isNot(JobState.failed));
+      await again.stop();
     });
   });
 }
