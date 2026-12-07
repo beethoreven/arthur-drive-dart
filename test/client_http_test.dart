@@ -43,6 +43,13 @@ void main() {
     expect(a.root, '相簿');
   });
 
+  test('在空間最上層的一批：根目錄是空字串，標頭照樣帶（不丟例外）', () {
+    final top = Batch.create('');
+    expect(top.headers['X-Arthur-Batch'], top.id);
+    expect(top.headers['X-Arthur-Batch-Root'], '');
+    expect(const Batch('b', '/').headers['X-Arthur-Batch-Root'], '');
+  });
+
   test('ping 帶服務設的 App 最低版本；沒設是 null', () async {
     handle = (r) => reply(r, 200, {'version': '1.1.0', 'login_ready': true, 'min_app_version': '1.1.0'});
     expect((await client.ping()).minAppVersion, '1.1.0');

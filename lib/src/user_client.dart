@@ -71,12 +71,12 @@ class Batch {
   /// 用戶端產生，一批一個（例如 UUID）。
   final String id;
 
-  /// 那個資料夾在這個空間裡的路徑。
+  /// 那個資料夾在這個空間裡的路徑；空字串是空間的最上層（在最上層勾選好幾個下載時）。
   final String root;
 
   Map<String, String> get headers => {
         'X-Arthur-Batch': id,
-        'X-Arthur-Batch-Root': Uri.encodeComponent(rules.normalizePath(root)),
+        'X-Arthur-Batch-Root': Uri.encodeComponent(rules.normalizePath(root, allowRoot: true)),
       };
 }
 
