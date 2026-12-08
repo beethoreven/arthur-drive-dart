@@ -24,12 +24,6 @@ class ArthurDriveException implements Exception {
   /// 回應裡其他的欄位（例如 `offset`、`suggested_name`）。
   final Map<String, Object?> extra;
 
-  /// 登入憑證無效或過期（要重新登入）。
-  bool get isUnauthorized => status == 401 && code != 'login_required';
-
-  /// 連得到，但阿舍雲說「現在很忙」：等一下再試就好，不是離線。
-  bool get isBusy => status == 429 || code == 'busy';
-
   @override
   String toString() => 'ArthurDriveException($status $code: $message)';
 }
