@@ -258,6 +258,36 @@ void main() {
       await again.stop();
     });
 
+    test('算檢查碼時說明裡寫百分比，一路往上到 100%；算完說明清掉，done／total 不拿來表示這一段', () async {
+      final big = File('${dir.path}/big.bin');
+      await big.writeAsBytes(List<int>.filled(4 * 1024 * 1024, 7));
+      final client = FakeClient([]);
+      final queue = TransferQueue(store: store, clientFor: (link, account) => client);
+      final messages = <String>[];
+      final doneWhileHashing = <int>[];
+      final sub = queue.changes.listen((jobs) {
+        for (final job in jobs) {
+          final message = job.message;
+          if (message != null && message.startsWith('正在計算檢查碼…') && message != '正在計算檢查碼…') {
+            messages.add(message);
+            doneWhileHashing.add(job.done);
+          }
+        }
+      });
+      await queue.start();
+      final job = queue.addUpload(space: 'drive', spaceName: '雲端硬碟', remotePath: 'big.bin', localPath: big.path);
+      await until(() => job.state == JobState.done);
+      await sub.cancel();
+      await queue.stop();
+      final percents = [for (final m in messages) int.parse(RegExp(r'(\d+)%$').firstMatch(m)!.group(1)!)];
+      expect(percents.length, greaterThan(1), reason: '分好幾塊讀，要看到好幾個百分比');
+      expect(percents, orderedEquals([...percents]..sort()), reason: '只往上');
+      expect(percents.toSet().length, percents.length, reason: '同一個數字不重複通知');
+      expect(percents.last, 100);
+      expect(doneWhileHashing.every((done) => done == 0), isTrue, reason: '算檢查碼時 done 不動');
+      expect(job.message, isNull);
+    });
+
     test('version 2 的佇列檔照樣讀得懂，沒有批次', () async {
       await store.writeAsString(jsonEncode({
         'version': 2,

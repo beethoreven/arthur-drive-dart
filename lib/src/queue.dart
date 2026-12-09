@@ -925,7 +925,15 @@ class TransferQueue {
     if (upload == null) {
       job.message = '正在計算檢查碼…';
       _changed();
-      job.sha256 = await sha256OfFile(file, cancel: cancel);
+      // 大檔案要讀一陣子：百分比寫在說明裡（不動 done／total，總進度才不會先衝高再掉回 0），數字變了才通知。
+      var shown = -1;
+      job.sha256 = await sha256OfFile(file, cancel: cancel, onProgress: (done, total) {
+        final percent = total > 0 ? done * 100 ~/ total : 100;
+        if (percent == shown) return;
+        shown = percent;
+        job.message = '正在計算檢查碼… $percent%';
+        _emit();
+      });
       job.message = null;
       upload = await client.startUpload(job.space, job.remotePath, size, job.sha256!,
           overwrite: job.overwrite, batch: job.batch);
