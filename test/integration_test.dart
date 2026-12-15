@@ -164,6 +164,12 @@ void main() {
     final me = await c.me();
     expect(me.spaces.single.name, '共用');
     expect(me.spaces.single.role, Role.editor);
+    await c.mkdir(me.spaces.single.id, '子資料夾');
+    final code = await c.itemCode(me.spaces.single.id, '子資料夾');
+    final place = await c.itemPlace(code);
+    expect([place.space, place.path, place.kind, place.role], [me.spaces.single.id, '子資料夾', 'dir', 'editor']);
+    await expectLater(
+        c.itemPlace('A' * 22), throwsA(isA<ArthurDriveException>().having((e) => e.code, 'code', 'item_not_found')));
     c.close();
 
     final visitor = client()..link = info['public_link'] as String;

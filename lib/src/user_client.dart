@@ -155,9 +155,33 @@ class UserClient {
 
   Future<LinkInfo> linkInfo() async => LinkInfo.fromJson(await transport.json('GET', '/web/v1/link', retryOn401: false) as Map);
 
-  /// 擁有者打開分享的網址（#space=s12）時，問那筆分享在雲端硬碟裡的位置。
+  /// 打開舊的分享網址（#space=s12）而自己不是那一筆的成員時，問要從哪裡打開：擁有者拿到雲端硬碟裡的位置，
+  /// 其他人拿到自己看得到它的那個空間（例如有上層資料夾的人）。找不到或沒權限是 404 item_not_found。
   Future<ShareLocation> shareLocation(int shareId) async =>
       ShareLocation.fromJson(await transport.json('GET', '/web/v1/shares/$shareId/location') as Map);
+
+  /// 網址 #item=<代號> 對目前登入的人要從哪裡打開。不存在、不見了、在垃圾桶、沒有權限，一律是
+  /// 404 item_not_found（同一句話，不透露是哪一種）。
+  Future<ItemPlace> itemPlace(String code) async {
+    // 格式不對的一定找不到，不送出：「.」「..」放進路徑會被化簡成另一個 API 位置（還帶著登入憑證）。
+    if (!isItemCode(code)) throw ArthurDriveException(404, 'item_not_found', '找不到這個項目，或你目前登入的帳號沒有權限');
+    return ItemPlace.fromJson(await transport.json('GET', '/web/v1/items/${Uri.encodeComponent(code)}') as Map);
+  }
+
+  /// 網址代號的格式：服務發的 16 位元組隨機碼（base64url，22 個字）。
+  static bool isItemCode(String code) => RegExp(r'^[A-Za-z0-9_-]{22}$').hasMatch(code);
+
+  /// 一個位置的網址代號（給「複製網址」）：網址是網頁網址加上 #item=<代號>。
+  Future<String> itemCode(String space, String path) async {
+    final reply = await transport.json('POST', spacePath(space, 'item', path)) as Map;
+    return _itemOf(reply);
+  }
+
+  static String _itemOf(Map reply) {
+    final item = reply['item'];
+    if (item is String && item.isNotEmpty) return item;
+    throw ArthurDriveException(502, 'bad_reply', '阿舍雲的回應格式不對');
+  }
 
   // ------------------------------------------------------------ 瀏覽與整理
 

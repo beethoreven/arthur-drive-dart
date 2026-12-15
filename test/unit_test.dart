@@ -63,6 +63,20 @@ void main() {
       expect(DriveRoute.parse(share.toFragment()), share);
       expect(const DriveRoute(space: 'drive').shareId, isNull);
     });
+
+    test('項目的網址：#item=<代號>', () {
+      final item = DriveRoute.fromUri(Uri.parse('https://x.github.io/arthur-drive-web/#item=AbC-_123'));
+      expect(item.item, 'AbC-_123');
+      expect(item.space, isNull);
+      expect(item.isLink, isFalse);
+      expect(item.toFragment(), 'item=AbC-_123');
+      expect(DriveRoute.parse(item.toFragment()), item);
+      expect(DriveRoute.parse('#link=L&item=X').isLink, isTrue, reason: '連結優先');
+      expect(UserClient.isItemCode('AbCdEfGhIjKlMnOpQr-_12'), isTrue);
+      for (final bad in ['..', '.', 'AbCdEfGhIjKlMnOpQr-_1', 'AbCdEfGhIjKlMnOpQr-.12', '']) {
+        expect(UserClient.isItemCode(bad), isFalse, reason: bad);
+      }
+    });
   });
 
   group('資料', () {

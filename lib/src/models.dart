@@ -288,7 +288,7 @@ class RemoteUpload {
   final String sha256;
 }
 
-/// 擁有者打開分享的網址時，那筆分享在雲端硬碟裡的位置。
+/// 打開舊的分享網址時，要從哪裡打開（擁有者是雲端硬碟裡的位置，其他人是自己看得到它的空間）。
 class ShareLocation {
   const ShareLocation(this.space, this.path, this.active);
   factory ShareLocation.fromJson(Map json) =>
@@ -296,6 +296,20 @@ class ShareLocation {
   final String space;
   final String path;
   final bool active;
+}
+
+/// 網址 #item=<代號> 對這個人要從哪裡打開：空間（drive 或自己的某一筆分享 s12）、空間裡的路徑、
+/// 種類（dir／file）、這個人在那裡的權限。
+class ItemPlace {
+  const ItemPlace(this.space, this.path, this.kind, this.role);
+  factory ItemPlace.fromJson(Map json) =>
+      ItemPlace(_str(json['space'], 'drive'), _str(json['path']), _str(json['kind'], 'dir'), _str(json['role'], 'viewer'));
+  final String space;
+  final String path;
+  final String kind;
+  final String role;
+
+  bool get isFile => kind == 'file';
 }
 
 /// 往下層搜尋的結果：淺的先列、同層照名稱；超過上限（200 筆或 10 秒）時 truncated。
