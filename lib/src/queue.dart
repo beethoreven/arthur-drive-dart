@@ -325,9 +325,6 @@ class TransferQueue {
   /// 還沒請服務丟掉的續傳（測試與畫面用）。
   List<PendingDiscard> get pendingDiscards => List.unmodifiable(_discards);
 
-  /// 有沒有任何身分的工作在等重新登入。
-  bool get waitingForLogin => _jobs.any((job) => job.state == JobState.needsLogin);
-
   /// 這個身分（經由 [link] 這條連結、用 [account] 的登入憑證；一般登入 link 是 null，公開連結 account 是 null）
   /// 有沒有工作在等重新登入。
   bool waitingForLoginAs({String? link, String? account}) =>

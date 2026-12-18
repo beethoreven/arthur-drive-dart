@@ -369,7 +369,6 @@ void main() {
       await until(() => b1.state == JobState.done && pub.state == JobState.done);
       expect(a2.state, JobState.needsLogin, reason: '同一個帳號（不分大小寫）的工作一起等，不再送');
       expect(log.where((e) => e == 'start:a@example.com' || e == 'start:A@example.com').length, 1);
-      expect(queue.waitingForLogin, isTrue);
       expect(queue.waitingForLoginAs(account: 'a@example.com'), isTrue);
       expect(queue.waitingForLoginAs(account: 'b@example.com'), isFalse);
       expect(queue.waitingForLoginAs(link: 'public-link-code'), isFalse);
@@ -379,7 +378,7 @@ void main() {
       aExpired = false;
       queue.resumeAfterLogin();
       await until(() => a1.state == JobState.done && a2.state == JobState.done);
-      expect(queue.waitingForLogin, isFalse);
+      expect(queue.waitingForLoginAs(account: 'a@example.com'), isFalse);
       await queue.stop();
     });
 
