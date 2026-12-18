@@ -327,6 +327,82 @@ void main() {
       expect(client.log.where((e) => e.startsWith('start')).length, 1, reason: '停下來之後不再送');
       await queue.stop();
     });
+
+    test('426 之後服務把最低版本降下來：resumeAfterUpdate 後佇列接著傳', () async {
+      final client = FakeClient([])..startError = () => AppTooOld(426, 'app_too_old', '要先更新', extra: {'min': '1.1.0'});
+      final queue = TransferQueue(store: store, clientFor: (link, account) => client);
+      await queue.start();
+      final first = queue.addUpload(space: 'drive', spaceName: '雲端硬碟', remotePath: 'a.txt', localPath: source.path);
+      await until(() => queue.waitingForUpdate);
+      final second = queue.addUpload(space: 'drive', spaceName: '雲端硬碟', remotePath: 'b.txt', localPath: source.path);
+
+      client.startError = null;
+      queue.resumeAfterUpdate();
+      expect(queue.waitingForUpdate, isFalse);
+      await until(() => first.state == JobState.done && second.state == JobState.done);
+      await queue.stop();
+    });
+  });
+
+  group('登入失效只停同一個身分', () {
+    test('A 帳號的工作被回 401：B 帳號與公開連結的工作照跑，A 的其他工作一起等；A 重新登入後繼續', () async {
+      final log = <String>[];
+      var aExpired = true;
+      // 不給 currentAccount（不分帳號），才能讓 A、B 兩個帳號的工作在同一個佇列裡同時能跑。
+      final queue = TransferQueue(
+        store: store,
+        clientFor: (link, account) => FakeClient(log, account: account)
+          ..startError = () => sameAccount(account, 'a@example.com') && aExpired
+              ? ArthurDriveException(401, 'unauthorized', '登入已失效')
+              : null,
+        secrets: MemorySecrets(),
+      );
+      await queue.start();
+      TransferJob add(String name, {String? account, String? link}) => queue.addUpload(
+          space: 'drive', spaceName: '雲端硬碟', remotePath: name, localPath: source.path, account: account, link: link);
+
+      final a1 = add('a1.txt', account: 'a@example.com');
+      await until(() => a1.state == JobState.needsLogin);
+      final b1 = add('b1.txt', account: 'b@example.com');
+      final pub = add('p1.txt', link: 'public-link-code');
+      final a2 = add('a2.txt', account: 'A@example.com');
+      await until(() => b1.state == JobState.done && pub.state == JobState.done);
+      expect(a2.state, JobState.needsLogin, reason: '同一個帳號（不分大小寫）的工作一起等，不再送');
+      expect(log.where((e) => e == 'start:a@example.com' || e == 'start:A@example.com').length, 1);
+      expect(queue.waitingForLogin, isTrue);
+      expect(queue.waitingForLoginAs(account: 'a@example.com'), isTrue);
+      expect(queue.waitingForLoginAs(account: 'b@example.com'), isFalse);
+      expect(queue.waitingForLoginAs(link: 'public-link-code'), isFalse);
+      expect(queue.waitingForLoginAs(link: 'public-link-code', account: 'a@example.com'), isFalse,
+          reason: '經由連結＋A 帳號是另一個身分');
+
+      aExpired = false;
+      queue.resumeAfterLogin();
+      await until(() => a1.state == JobState.done && a2.state == JobState.done);
+      expect(queue.waitingForLogin, isFalse);
+      await queue.stop();
+    });
+
+    test('公開連結的工作被回 401（連結改成要登入）：一般登入的工作照跑', () async {
+      final log = <String>[];
+      final queue = TransferQueue(
+        store: store,
+        clientFor: (link, account) => FakeClient(log, account: account)
+          ..startError = () => link != null ? ArthurDriveException(401, 'login_required', '要登入') : null,
+        secrets: MemorySecrets(),
+        currentAccount: () => 'a@example.com',
+      );
+      await queue.start();
+      final pub = queue.addUpload(
+          space: 'drive', spaceName: '雲端硬碟', remotePath: 'p.txt', localPath: source.path, link: 'locked-link');
+      await until(() => pub.state == JobState.needsLogin);
+      final mine = queue.addUpload(
+          space: 'drive', spaceName: '雲端硬碟', remotePath: 'm.txt', localPath: source.path, account: 'a@example.com');
+      await until(() => mine.state == JobState.done);
+      expect(queue.waitingForLoginAs(link: 'locked-link'), isTrue);
+      expect(queue.waitingForLoginAs(account: 'a@example.com'), isFalse);
+      await queue.stop();
+    });
   });
 
   group('取消', () {

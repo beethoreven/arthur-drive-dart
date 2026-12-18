@@ -5,7 +5,8 @@
 ///   [rules.nextProbe]），「現在重試」可以提早。
 /// - 服務有回應但暫時做不到（忙、空間滿、內部錯誤）：這一件照 [rules.backoff] 拉長間隔再試。
 /// - 服務拒絕（沒有權限、名稱不對、已有同名的檔案）：這一件標成失敗，寫上服務給的原因，不再試。
-/// - 登入失效：整個佇列停下來，等重新登入（[resumeAfterLogin]）。
+/// - 登入失效：只停同一個身分（同一條連結＋同一個帳號，[identityOf]）的工作，等重新登入（[resumeAfterLogin]）；
+///   別的帳號、別的連結（例如公開連結）的工作照常傳。
 /// - 上傳一律走續傳：服務記得收到哪裡，斷線、App 被關掉之後從那裡接著送。
 /// - 每一件記下排進來時的帳號（[TransferJob.account]）：換了帳號，別人的工作停在
 ///   [JobState.waitingForAccount]，等原本的帳號登入才繼續，不會用別人的帳號送。
@@ -54,6 +55,10 @@ enum JobState {
 
 /// 兩個帳號（信箱）是不是同一個：不分大小寫。
 bool sameAccount(String? a, String? b) => a != null && b != null && a.toLowerCase() == b.toLowerCase();
+
+/// 一件工作的身分：經由哪條連結（隨機碼的雜湊）＋用哪個帳號的登入憑證（不分大小寫）。
+/// 登入失效（401）只停同一個身分的工作。
+String identityOf({String? linkRef, String? account}) => '${linkRef ?? ''}\n${account?.toLowerCase() ?? ''}';
 
 /// 連結隨機碼的雜湊（佇列檔裡用它代替隨機碼）。
 String linkRefOf(String link) => sha256.convert(utf8.encode(link)).toString().substring(0, 32);
@@ -177,6 +182,9 @@ class TransferJob {
 
   bool get viaLink => linkRef != null;
 
+  /// 這件工作的身分（[identityOf]）。
+  String get identity => identityOf(linkRef: linkRef, account: account);
+
   double? get fraction => total > 0 ? min(1.0, done / total) : null;
 
   Map<String, Object?> toJson() => {
@@ -299,7 +307,6 @@ class TransferQueue {
   String? _runningId;
   bool _started = false;
   bool _stopped = false;
-  bool _needsLogin = false;
   bool _appTooOld = false;
   Timer? _saveTimer;
   Future<void> _saving = Future.value();
@@ -318,9 +325,18 @@ class TransferQueue {
   /// 還沒請服務丟掉的續傳（測試與畫面用）。
   List<PendingDiscard> get pendingDiscards => List.unmodifiable(_discards);
 
-  bool get waitingForLogin => _needsLogin;
+  /// 有沒有任何身分的工作在等重新登入。
+  bool get waitingForLogin => _jobs.any((job) => job.state == JobState.needsLogin);
 
-  /// 服務說這個 App 版本太舊（426）：佇列停下來，工作原封不動等更新後的 App 接著傳。
+  /// 這個身分（經由 [link] 這條連結、用 [account] 的登入憑證；一般登入 link 是 null，公開連結 account 是 null）
+  /// 有沒有工作在等重新登入。
+  bool waitingForLoginAs({String? link, String? account}) =>
+      _blocked(identityOf(linkRef: link == null ? null : linkRefOf(link), account: account));
+
+  bool _blocked(String identity) => _jobs.any((job) => job.state == JobState.needsLogin && job.identity == identity);
+
+  /// 服務說這個 App 版本太舊（426）：佇列停下來，工作原封不動等更新後的 App 接著傳（或服務把最低版本
+  /// 降下來之後 [resumeAfterUpdate]）。
   bool get waitingForUpdate => _appTooOld;
 
   static String secretKey(String linkRef) => 'arthur_drive_link_$linkRef';
@@ -654,11 +670,22 @@ class TransferQueue {
     _wakeUp();
   }
 
+  /// 服務不再說這個 App 太舊之後呼叫（擁有者把最低版本降下來了）：佇列接著傳。
+  void resumeAfterUpdate() {
+    if (!_appTooOld) return;
+    _appTooOld = false;
+    _changed();
+    _wakeUp();
+  }
+
   /// 重新登入之後呼叫：等登入的工作繼續（排進來時是別的帳號的，照樣等那個帳號）。
   void resumeAfterLogin() {
-    _needsLogin = false;
     for (final job in _jobs) {
-      if (job.state == JobState.needsLogin) job.state = JobState.queued;
+      if (job.state == JobState.needsLogin) {
+        job
+          ..state = JobState.queued
+          ..message = null;
+      }
     }
     _reconcileAccounts();
     _changed();
@@ -690,7 +717,17 @@ class TransferQueue {
   /// 排隊中的工作照現在登入的帳號分成「能做」與「等原本的帳號」。回 true＝有改。
   bool _reconcileAccounts() {
     var changed = false;
+    final blocked = {for (final job in _jobs) if (job.state == JobState.needsLogin) job.identity};
     for (final job in _jobs) {
+      if (blocked.contains(job.identity) && (job.state == JobState.queued || job.state == JobState.offline)) {
+        // 同一個身分已經有工作被回 401：這件送出去也一樣，一起等重新登入。
+        job
+          ..state = JobState.needsLogin
+          ..nextTry = null
+          ..message = '登入已失效：重新登入後繼續';
+        changed = true;
+        continue;
+      }
       final mine = _accountMatches(job.account);
       if (!mine && (job.state == JobState.queued || job.state == JobState.offline)) {
         job
@@ -741,7 +778,7 @@ class TransferQueue {
   }
 
   TransferJob? _next() {
-    if (_needsLogin || _appTooOld) return null;
+    if (_appTooOld) return null;
     if (_reconcileAccounts()) _changed();
     final now = _clock();
     for (final job in _jobs) {
@@ -887,10 +924,11 @@ class TransferQueue {
     }
     switch (rules.classify(e.status, e.code, method: 'POST')) {
       case rules.Outcome.auth:
-        _needsLogin = true;
+        // 只停這個身分：同一條連結＋帳號的其他工作在 _reconcileAccounts 跟著停，別的身分照常傳。
         job
           ..state = JobState.needsLogin
           ..message = e.message;
+        _reconcileAccounts();
       case rules.Outcome.retry:
         job.attempts += 1;
         job

@@ -40,11 +40,11 @@
 
 ### 登入憑證失效
 
-服務回 401 時，`Transport` 呼叫 `reauthenticate`（由 App 提供，重新走 Google 登入），成功就重送一次；佇列裡的工作則標成「要重新登入」，登入後 `resumeAfterLogin()` 接著做。
+服務回 401 時，`Transport` 呼叫 `reauthenticate`（由 App 提供，重新走 Google 登入），成功就重送一次；佇列裡的工作則標成「要重新登入」，登入後 `resumeAfterLogin()` 接著做。只停同一個身分（同一條連結＋同一個帳號）的工作，別的帳號、公開連結的工作照常傳；`waitingForLoginAs(link:, account:)` 回答某個身分有沒有工作在等登入。
 
 ### App 版本太舊
 
-服務設了 App 的最低版本時，`ping()` 的 `minAppVersion` 會帶它；比它舊的 App 送其他請求會被回 426，`Transport` 把它變成 `AppTooOld`（`min` 是最低版本），並呼叫 `onAppTooOld`（App 用來換成「需要更新」的畫面）。佇列遇到它不把工作算失敗，而是停下來（`waitingForUpdate`），更新後的 App 讀同一份佇列檔接著傳。
+服務設了 App 的最低版本時，`ping()` 的 `minAppVersion` 會帶它；比它舊的 App 送其他請求會被回 426，`Transport` 把它變成 `AppTooOld`（`min` 是最低版本），並呼叫 `onAppTooOld`（App 用來換成「需要更新」的畫面）。佇列遇到它不把工作算失敗，而是停下來（`waitingForUpdate`），更新後的 App 讀同一份佇列檔接著傳；擁有者把最低版本降下來時，App 呼叫 `resumeAfterUpdate()` 讓佇列接著傳。
 
 ### 縮圖與批次
 
@@ -146,11 +146,11 @@ When the service cannot be reached, it throws `OfflineException` with a reason (
 
 ### Expired session tokens
 
-On 401, `Transport` calls `reauthenticate` (supplied by the app, which signs in with Google again) and, if it succeeds, sends the request once more. Jobs in the queue are marked "needs sign-in" and continue after `resumeAfterLogin()`.
+On 401, `Transport` calls `reauthenticate` (supplied by the app, which signs in with Google again) and, if it succeeds, sends the request once more. Jobs in the queue are marked "needs sign-in" and continue after `resumeAfterLogin()`. Only jobs of the same identity (same link plus same account) stop; other accounts' and public-link jobs keep going. `waitingForLoginAs(link:, account:)` tells whether an identity has jobs waiting for sign-in.
 
 ### App too old
 
-When the service sets a minimum app version, `ping()` carries it in `minAppVersion`; an older app gets 426 for other requests, which `Transport` turns into `AppTooOld` (`min` is the minimum version) while calling `onAppTooOld` (the app uses it to switch to an "update required" screen). The queue does not fail the job: it stops (`waitingForUpdate`), and the updated app picks up the same queue file.
+When the service sets a minimum app version, `ping()` carries it in `minAppVersion`; an older app gets 426 for other requests, which `Transport` turns into `AppTooOld` (`min` is the minimum version) while calling `onAppTooOld` (the app uses it to switch to an "update required" screen). The queue does not fail the job: it stops (`waitingForUpdate`), and the updated app picks up the same queue file; if the owner lowers the minimum version instead, the app calls `resumeAfterUpdate()` and the queue continues.
 
 ### Thumbnails and batches
 
