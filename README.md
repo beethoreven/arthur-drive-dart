@@ -32,7 +32,7 @@
 
 ### 下載：一次性的票加 Range
 
-下載先拿一張 60 秒的票，再用票下載；內容先寫進 `<目的地>.part`，斷掉後再拿一張新票，用 `Range` 加 `If-Range` 從 `.part` 的大小接著下載。檔案在中間被換掉時服務會回整份，就從頭來。
+下載先拿一張 60 秒的票，再用票下載；內容先寫進 `<目的地>.part`，斷掉後再拿一張新票，用 `Range` 加 `If-Range` 從 `.part` 的大小接著下載。檔案在中間被換掉時服務會回整份，就從頭來。Windows 上，換成正式的檔名之前會加上「從網路來的」標記（跟瀏覽器下載的一樣，見 `lib/src/web_mark.dart`）。
 
 ### 離線
 
@@ -138,7 +138,7 @@ It does not use an off-the-shelf tus package: the service implements only a subs
 
 ### Downloads: a one-time ticket plus Range
 
-A download first gets a 60-second ticket, then downloads with it into `<destination>.part`. After an interruption it gets a new ticket and continues from the size of the `.part` file with `Range` and `If-Range`. If the file changed in the meantime, the service sends the whole file and the download starts over.
+A download first gets a 60-second ticket, then downloads with it into `<destination>.part`. After an interruption it gets a new ticket and continues from the size of the `.part` file with `Range` and `If-Range`. If the file changed in the meantime, the service sends the whole file and the download starts over. On Windows the file gets the "from the internet" mark (the same as a browser download, see `lib/src/web_mark.dart`) before it takes its final name.
 
 ### Offline
 
