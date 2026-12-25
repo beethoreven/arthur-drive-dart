@@ -111,4 +111,21 @@ void main() {
     await client.startUpload('drive', 'b.txt', 1, 'x');
     expect(seen.last.headers.value('x-arthur-batch'), isNull, reason: '單獨的檔案不帶');
   });
+
+  test('下載的檔案在 Windows 上帶「從網路來的」標記，其他系統只有檔案本身', () async {
+    handle = (r) async {
+      if (r.uri.path.endsWith('/tickets')) return reply(r, 200, {'url': '/web/v1/download/x', 'expires_in': 60});
+      r.response.contentLength = 5;
+      r.response.write('hello');
+      await r.response.close();
+    };
+    final dir = await Directory.systemTemp.createTemp('arthur-drive-mark');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = await client.download('drive', '報告.docx', File('${dir.path}${Platform.pathSeparator}報告.docx'));
+    expect(await file.readAsString(), 'hello');
+    expect(await dir.list().length, 1);
+    if (Platform.isWindows) {
+      expect(await File('${file.path}:Zone.Identifier').readAsString(), '[ZoneTransfer]\r\nZoneId=3\r\n');
+    }
+  });
 }

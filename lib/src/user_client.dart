@@ -13,6 +13,7 @@ import 'errors.dart';
 import 'models.dart';
 import 'rules.dart' as rules;
 import 'transport.dart';
+import 'web_mark.dart';
 
 /// 登入後拿到的阿舍雲登入憑證。
 class Session {
@@ -282,6 +283,8 @@ class UserClient {
           await sink.close();
         }
         if (total >= 0 && done != total) throw OfflineException(OfflineReason.network, '下載不完整');
+        // 換成正式的名稱之前就標好：看得到檔案時標記一定已經在了。
+        await markFromInternet(part);
         if (await destination.exists()) await destination.delete();
         return await part.rename(destination.path);
       } on OfflineException {
